@@ -61,6 +61,29 @@ agya session acc01 --window --dir /path/to/project --task "Review this project"
 
 Exit codes: 3 means no account is available, 4 means AGY was denied an action or answered nothing. `agya help` lists the other commands.
 
+## Move to a new or reset computer
+
+Close all sessions, then save every AGY sign-in, with settings and conversations, to one file protected by a passphrase (`gpg`, AES-256). You type the passphrase into gpg; agya never sees it.
+
+```bash
+agya export ~/agya-backup.gpg
+```
+
+Copy the file somewhere that survives the reset. On the new system, install `agy` and agya, then:
+
+```bash
+agya import ~/agya-backup.gpg
+```
+
+```bash
+agya status
+```
+
+- Anyone with the file and the passphrase can use your accounts. Never put it in git. Delete it once you have restored.
+- Accounts that already exist are left unchanged.
+- Browser profiles are not included, so sign in to Chrome again if you need it.
+- Google may still ask for a new sign-in, for example if the saved one expired. Restoring on a different computer has not been tried yet.
+
 ## How it behaves
 
 - A task that runs out of quota moves to the next account only in `--mode plan`. Writing tasks are not repeated.
@@ -72,7 +95,7 @@ Exit codes: 3 means no account is available, 4 means AGY was denied an action or
 
 ## Status
 
-Early. Fourteen tests run against a fake `agy`. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
+Early. Sixteen tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
 Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 

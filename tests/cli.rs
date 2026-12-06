@@ -238,3 +238,62 @@ fn browser_uses_the_account_profile() {
     assert!(!args.contains("remote-debugging"), "{args}");
     assert_eq!(s.code(&["browser", "zz"]), 2);
 }
+
+/// Run agya inside a pseudo-terminal, as the owner would.
+fn at_terminal(s: &Setup, data: &str, args: &str) -> bool {
+    Command::new("script")
+        .args(["-qec", &format!("'{}' {args}", env!("CARGO_BIN_EXE_agya")), "/dev/null"])
+        .env("AGY_ACCOUNTS_DIR", s.0.join(data))
+        .env("AGYA_GPG", s.0.join("gpg"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+// Stands in for gpg: no real encryption, only the same arguments.
+const FAKE_GPG: &str = r#"#!/bin/sh
+case "$*" in
+  *--symmetric*) for last; do :; done; cat > "$last" ;;
+  *--decrypt*) for last; do :; done; cat "$last" ;;
+esac
+"#;
+
+#[test]
+fn export_and_import_restore_accounts() {
+    let s = Setup::new("backup");
+    script(&s.0.join("gpg"), FAKE_GPG);
+    s.account("a", None, None);
+    s.account("b", None, None);
+    assert_eq!(s.code(&["note", "a", "work"]), 0);
+    for name in ["a", "b"] {
+        let gemini = s.home(name).join(".gemini");
+        fs::create_dir_all(gemini.join("log")).unwrap();
+        fs::write(gemini.join("signin"), format!("test value {name}")).unwrap();
+        fs::write(gemini.join("log/old"), "skip me").unwrap();
+    }
+    let file = s.0.join("backup.gpg");
+    let path = file.display();
+    assert!(at_terminal(&s, "data", &format!("export '{path}'")));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!at_terminal(&s, "data", &format!("export '{path}'")), "must not overwrite");
+
+    assert!(at_terminal(&s, "new", &format!("import '{path}'")));
+    let restored = s.0.join("new/accounts/a/home/.gemini");
+    assert_eq!(fs::read_to_string(restored.join("signin")).unwrap(), "test value a");
+    assert!(!restored.join("log").exists());
+    assert!(fs::read_to_string(s.0.join("new/accounts.md")).unwrap().contains("work"));
+
+    fs::write(restored.join("signin"), "newer").unwrap();
+    assert!(at_terminal(&s, "new", &format!("import '{path}'")));
+    assert_eq!(fs::read_to_string(restored.join("signin")).unwrap(), "newer", "existing accounts stay");
+    assert_eq!(fs::read_dir(s.0.join("new")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("import-")).count(), 0);
+}
+
+#[test]
+fn backup_needs_a_person_at_a_terminal() {
+    let s = Setup::new("noterm");
+    assert_eq!(s.code(&["export", "x.gpg"]), 2);
+    assert_eq!(s.code(&["import", "x.gpg"]), 2);
+}

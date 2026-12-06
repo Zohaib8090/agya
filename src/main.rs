@@ -1,3 +1,4 @@
+mod backup;
 mod core;
 mod ui;
 
@@ -17,7 +18,9 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
   agya note NAME TEXT       remember which account this is
   agya status [--cached]    quota for every account
   agya run [--account NAME] -- ARGS
-                            headless agy task on an idle account with quota";
+                            headless agy task on an idle account with quota
+  agya export FILE          save all AGY sign-ins to a passphrase-protected file
+  agya import FILE          restore them, for example after a reinstall";
 
 fn command(args: &[String]) -> core::Res<i32> {
     let rest = args.get(1..).unwrap_or_default();
@@ -93,6 +96,21 @@ fn command(args: &[String]) -> core::Res<i32> {
             };
             let rest = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
             return core::run(rest, only);
+        }
+        Some("export") => {
+            let file = PathBuf::from(rest.first().ok_or("give a file name, for example: agya export agya-backup.gpg")?);
+            let count = backup::export(&file)?;
+            println!("Saved {count} account(s) to {}.", file.display());
+            println!("It holds live sign-ins: keep it private, and remember the passphrase.");
+        }
+        Some("import") => {
+            let file = PathBuf::from(rest.first().ok_or("give the export file")?);
+            let (added, kept) = backup::import(&file)?;
+            println!("Added: {}", if added.is_empty() { "none".into() } else { added.join(", ") });
+            if !kept.is_empty() {
+                println!("Left unchanged (already here): {}", kept.join(", "));
+            }
+            println!("Check them with: agya status");
         }
         Some(other) => return Err(format!("unknown command: {other}; see: agya help")),
     }
