@@ -368,21 +368,23 @@ pub fn login(name: &str) -> Res<Info> {
 }
 
 /// Interactive AGY session in `dir`. Several may run at once.
-pub fn session(name: &str, dir: &Path) -> Res<i32> {
+pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<i32> {
     require(name)?;
+    safe(args)?;
     if !dir.is_dir() {
         return Err(format!("not a folder: {}", dir.display()));
     }
     let mark = busy_file(name)?;
     // Shared: more sessions may join, but `run` leaves this account alone.
     let _ = mark.try_lock_shared();
-    let status = interactive(name, dir)?.status().map_err(text)?;
+    let status = interactive(name, dir)?.args(args).status().map_err(text)?;
     Ok(status.code().unwrap_or(1))
 }
 
 /// Open a session in a new terminal window or tmux window.
-pub fn session_window(name: &str, dir: &Path) -> Res<()> {
+pub fn session_window(name: &str, dir: &Path, args: &[String]) -> Res<()> {
     require(name)?;
+    safe(args)?;
     if !dir.is_dir() {
         return Err(format!("not a folder: {}", dir.display()));
     }
@@ -399,17 +401,24 @@ pub fn session_window(name: &str, dir: &Path) -> Res<()> {
     };
     let (program, rest) = terminal.split_first().ok_or("AGYA_TERMINAL is empty")?;
     let me = env::current_exe().map_err(text)?;
-    detached(Command::new(program).args(rest).arg(me).args(["session", name, "--dir"]).arg(dir))
+    detached(Command::new(program).args(rest).arg(me).args(["session", name, "--dir"]).arg(dir).arg("--").args(args))
+}
+
+fn safe(args: &[String]) -> Res<()> {
+    if args.iter().any(|a| a.contains("dangerously-skip-permissions")) {
+        return Err("--dangerously-skip-permissions is not allowed".into());
+    }
+    Ok(())
 }
 
 /// First idle account with quota: the preferred one, then by name. Holds it while used.
-fn pick(model: &str, tried: &[String]) -> Res<Option<(String, File)>> {
+fn pick(model: &str, only: Option<&str>, tried: &[String]) -> Res<Option<(String, File)>> {
     let mut names = with_state(|s| {
         let mut names: Vec<String> = s.accounts.keys().cloned().collect();
         names.sort_by_key(|n| s.preferred.as_ref() != Some(n));
         names
     })?;
-    names.retain(|n| !tried.contains(n));
+    names.retain(|n| !tried.contains(n) && only.is_none_or(|o| o == n));
     for name in names {
         let mark = busy_file(&name)?;
         if mark.try_lock().is_ok() && check(&name, model)?.status == OK {
@@ -446,19 +455,23 @@ fn problem(stdout: &str) -> Option<&'static str> {
 }
 
 /// Headless AGY task on an account that has quota. Returns the exit code.
-pub fn run(args: &[String]) -> Res<i32> {
+pub fn run(args: &[String], only: Option<&str>) -> Res<i32> {
     if args.is_empty() {
         return Err("give the agy arguments after --, for example: run -- -p \"TASK\" --mode plan".into());
     }
-    if args.iter().any(|a| a.contains("dangerously-skip-permissions")) {
-        return Err("--dangerously-skip-permissions is not allowed".into());
+    safe(args)?;
+    if let Some(name) = only {
+        require(name)?;
     }
     let model = option(args, "--model", "gemini");
     let read_only = option(args, "--mode", "") == "plan";
     let mut tried = Vec::new();
     loop {
-        let Some((name, _held)) = pick(model, &tried)? else {
-            eprintln!("agya: no idle, signed-in account has quota left. See: agya status");
+        let Some((name, _held)) = pick(model, only, &tried)? else {
+            match only {
+                Some(name) => eprintln!("agya: {name} is busy, signed out or out of quota. See: agya status"),
+                None => eprintln!("agya: no idle, signed-in account has quota left. See: agya status"),
+            }
             return Ok(3);
         };
         tried.push(name.clone());
@@ -472,7 +485,7 @@ pub fn run(args: &[String]) -> Res<i32> {
             && serde_json::from_str::<Value>(&stdout).map_or(true, |v| v["status"] != "ERROR");
         let after = if succeeded { String::new() } else { check(&name, model)?.status };
         let stopped = after == EXHAUSTED || after == SIGN_IN;
-        if stopped && read_only {
+        if stopped && read_only && only.is_none() {
             eprintln!("agya: {name} stopped ({after}); trying the next account");
             continue;
         }

@@ -10,12 +10,14 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
   agya add [NAME]           add an account
   agya browser NAME         open the account's Chrome profile
   agya login NAME           sign in to AGY yourself
-  agya session NAME [--dir FOLDER] [--window]
-                            interactive AGY on that account
+  agya session NAME [--dir FOLDER] [--window] [--task TEXT] [--mode MODE]
+                            interactive AGY on that account; a task starts
+                            in plan mode unless --mode says otherwise
   agya use NAME             make tasks use this account first
   agya note NAME TEXT       remember which account this is
   agya status [--cached]    quota for every account
-  agya run -- ARGS          headless agy task on an idle account with quota";
+  agya run [--account NAME] -- ARGS
+                            headless agy task on an idle account with quota";
 
 fn command(args: &[String]) -> core::Res<i32> {
     let rest = args.get(1..).unwrap_or_default();
@@ -42,14 +44,36 @@ fn command(args: &[String]) -> core::Res<i32> {
         }
         Some("session") => {
             let name = name()?;
-            let dir = match rest.iter().position(|a| a == "--dir") {
-                Some(i) => PathBuf::from(rest.get(i + 1).ok_or("--dir needs a folder")?),
+            let split = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
+            let (mut dir, mut window, mut task, mut mode) = (None, false, None, None);
+            let mut options = rest[1..split.max(1)].iter();
+            while let Some(option) = options.next() {
+                let mut value = || options.next().cloned().ok_or(format!("{option} needs a value"));
+                match option.as_str() {
+                    "--window" => window = true,
+                    "--dir" => dir = Some(PathBuf::from(value()?)),
+                    "--task" => task = Some(value()?),
+                    "--mode" => mode = Some(value()?),
+                    other => return Err(format!("unknown option: {other}")),
+                }
+            }
+            let dir = match dir {
+                Some(dir) => dir,
                 None => std::env::current_dir().map_err(|e| e.to_string())?,
             };
-            if rest.iter().any(|a| a == "--window") {
-                core::session_window(name, &dir)?;
+            let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+            let mut agy: Vec<String> = rest.get(split + 1..).unwrap_or_default().to_vec();
+            if let Some(task) = task {
+                agy.extend(["--mode".into(), mode.take().unwrap_or_else(|| "plan".into()), "-i".into(), task]);
+            }
+            if let Some(mode) = mode {
+                agy.extend(["--mode".into(), mode]);
+            }
+            if window {
+                core::session_window(name, &dir, &agy)?;
+                println!("Opened a window for {name}.");
             } else {
-                return core::session(name, &dir);
+                return core::session(name, &dir, &agy);
             }
         }
         Some("use") => core::set_preferred(name()?)?,
@@ -63,8 +87,12 @@ fn command(args: &[String]) -> core::Res<i32> {
             print!("{}", core::with_state(|s| core::ledger(s))?);
         }
         Some("run") => {
+            let (only, rest) = match rest.first().map(String::as_str) {
+                Some("--account") => (Some(rest.get(1).ok_or("--account needs a name")?.as_str()), &rest[2..]),
+                _ => (None, rest),
+            };
             let rest = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
-            return core::run(rest);
+            return core::run(rest, only);
         }
         Some(other) => return Err(format!("unknown command: {other}; see: agya help")),
     }

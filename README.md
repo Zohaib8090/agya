@@ -47,6 +47,18 @@ Headless task on an idle account with quota, for example from another coding age
 agya run -- -p "TASK" --mode plan --sandbox --add-dir /path/to/project
 ```
 
+Choose the account yourself (it never moves to another one):
+
+```bash
+agya run --account acc02 -- -p "TASK" --mode plan
+```
+
+Open a visible session in a new window and give it a first task (plan mode unless you add `--mode`):
+
+```bash
+agya session acc01 --window --dir /path/to/project --task "Review this project"
+```
+
 Exit codes: 3 means no account is available, 4 means AGY was denied an action or answered nothing. `agya help` lists the other commands.
 
 ## How it behaves
@@ -60,9 +72,9 @@ Exit codes: 3 means no account is available, 4 means AGY was denied an action or
 
 ## Status
 
-Early. Seven tests run against a fake `agy`. Tried with real AGY 1.5.25: two accounts signed in side by side and showing quota.
+Early. Fourteen tests run against a fake `agy`. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
-Not yet tested: switching when a real quota runs out, new session windows in Konsole or tmux, how long sign-ins last, installing in a virtual machine.
+Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 
 ## Tests
 

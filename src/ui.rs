@@ -154,13 +154,13 @@ impl App {
                 self.message = format!("Note saved for {name}.");
             }
             Ask::Window => {
-                core::session_window(&name, &PathBuf::from(&value))?;
+                core::session_window(&name, &PathBuf::from(&value), &[])?;
                 self.folder = value;
                 self.message = format!("Opening a session for {name} in a new window.");
             }
             Ask::Here => {
                 let dir = PathBuf::from(&value);
-                Self::outside(terminal, || core::session(&name, &dir))?;
+                Self::outside(terminal, || core::session(&name, &dir, &[]))?;
                 self.folder = value;
                 self.message = format!("Session for {name} ended.");
                 self.refresh(vec![name]);

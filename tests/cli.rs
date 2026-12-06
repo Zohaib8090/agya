@@ -7,11 +7,17 @@ use std::time::Duration;
 // Behaves like agy: quota and sign-in come from files inside $HOME.
 const FAKE: &str = r#"#!/bin/sh
 if [ "$1" = usage ]; then
+  if [ -f "$HOME/two_groups" ]; then
+    printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":0}]},{"name":"Other Models","buckets":[{"remaining_fraction":0.5}]}]}}}'
+    exit 0
+  fi
   [ -f "$HOME/left" ] || { echo "Error: Please sign in to view account usage." >&2; exit 1; }
   printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":%s,"reset_time":"2026-12-12T15:00:00Z"}]}]}}}' "$(cat "$HOME/left")"
-elif [ $# = 0 ]; then
+elif [ "$1" != -p ]; then
+  echo "$*" > "$HOME/args"
   echo "$PWD $DBUS_SESSION_BUS_ADDRESS" > "$HOME/session"
 elif [ -f "$HOME/runs_out" ]; then echo 0 > "$HOME/left"; echo "quota reached" >&2; exit 1
+elif [ -f "$HOME/empty" ]; then echo '{"status":"SUCCESS","response":"  "}'
 elif [ -f "$HOME/denied" ]; then echo '{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}'
 else a="${HOME%/home}"; echo "done in ${a##*/}"
 fi
@@ -32,6 +38,7 @@ impl Setup {
             .env("AGY_BIN", self.0.join("agy"))
             .env("AGY_ACCOUNTS_DIR", self.0.join("data"))
             .env("AGYA_TERMINAL", self.0.join("terminal"))
+            .env("PATH", format!("{}:{}", self.0.display(), std::env::var("PATH").unwrap()))
             .output()
             .unwrap()
     }
@@ -149,7 +156,7 @@ fn sessions_are_separate_and_keep_accounts_busy() {
     assert!(!s.home("b").join("session").exists());
 
     // A session that stays open: `run` must leave that account alone.
-    let slow = FAKE.replace("elif [ $# = 0 ]; then", "elif [ $# = 0 ]; then\n  sleep 3");
+    let slow = FAKE.replace(r#"echo "$*" > "$HOME/args""#, "sleep 3");
     script(&s.0.join("agy"), &slow);
     script(&s.0.join("terminal"), "#!/bin/sh\nexec \"$@\"\n");
     assert_eq!(s.code(&["session", "a", "--window", "--dir", "/"]), 0);
@@ -157,4 +164,77 @@ fn sessions_are_separate_and_keep_accounts_busy() {
     assert_eq!(s.out(&PLAN).trim(), "done in b");
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(s.out(&PLAN).trim(), "done in a");
+}
+
+#[test]
+fn chosen_account_only() {
+    let s = Setup::new("chosen");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    s.account("c", Some("0"), None);
+    let on = |name| s.call(&["run", "--account", name, "--", "-p", "hi", "--mode", "plan"]);
+    assert_eq!(String::from_utf8(on("b").stdout).unwrap().trim(), "done in b");
+    assert_eq!(on("c").status.code(), Some(3));
+    assert_eq!(on("zz").status.code(), Some(2));
+}
+
+#[test]
+fn window_session_receives_task() {
+    let s = Setup::new("task");
+    s.account("a", Some("0.5"), None);
+    script(&s.0.join("terminal"), "#!/bin/sh\nexec \"$@\"\n");
+    assert_eq!(s.code(&["session", "a", "--window", "--dir", "/", "--task", "check this; $(x)"]), 0);
+    std::thread::sleep(Duration::from_secs(1));
+    let args = fs::read_to_string(s.home("a").join("args")).unwrap();
+    assert_eq!(args.trim(), "--mode plan -i check this; $(x)");
+    assert_eq!(s.code(&["session", "a", "--", "--dangerously-skip-permissions"]), 2);
+}
+
+#[test]
+fn cached_status_does_not_ask_agy() {
+    let s = Setup::new("cached");
+    s.account("a", Some("0.5"), None);
+    s.out(&["status"]);
+    fs::remove_file(s.0.join("agy")).unwrap();
+    let out = s.call(&["status", "--cached"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("| a | ready | 50% |"));
+}
+
+#[test]
+fn empty_answer_alone_is_not_success() {
+    let s = Setup::new("empty");
+    s.account("a", Some("0.5"), Some("empty"));
+    let out = s.call(&PLAN);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("empty answer"));
+}
+
+#[test]
+fn model_chooses_the_quota_group() {
+    let s = Setup::new("groups");
+    s.account("a", None, Some("two_groups"));
+    assert_eq!(s.code(&PLAN), 3, "Gemini quota is used up");
+    assert_eq!(s.out(&["run", "--", "-p", "hi", "--model", "claude-x"]).trim(), "done in a");
+}
+
+#[test]
+fn run_needs_arguments() {
+    let s = Setup::new("noargs");
+    assert_eq!(s.code(&["run"]), 2);
+    assert_eq!(s.code(&["run", "--"]), 2);
+}
+
+#[test]
+fn browser_uses_the_account_profile() {
+    let s = Setup::new("browser");
+    let seen = s.0.join("chrome-args");
+    script(&s.0.join("google-chrome-stable"), &format!("#!/bin/sh\necho \"$*\" > '{}'\n", seen.display()));
+    s.account("a", None, None);
+    assert_eq!(s.code(&["browser", "a"]), 0);
+    std::thread::sleep(Duration::from_secs(1));
+    let args = fs::read_to_string(&seen).unwrap();
+    assert!(args.contains(&format!("--user-data-dir={}", s.0.join("data/accounts/a/chrome").display())), "{args}");
+    assert!(!args.contains("remote-debugging"), "{args}");
+    assert_eq!(s.code(&["browser", "zz"]), 2);
 }
