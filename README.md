@@ -1,0 +1,75 @@
+# agya
+
+A terminal tool for using several of **your own** Google accounts with the Antigravity CLI (`agy`). Each account gets its own AGY folder and Chrome profile. Linux only.
+
+Not affiliated with or endorsed by Google.
+
+## Before you use it
+
+- Read the [Antigravity terms](https://antigravity.google/terms). On 2026-12-05 they allowed calling the CLI headless and forbade sharing, pooling or reselling entitlements across users. They did not clearly say whether one person may switch between their own accounts to get past quota limits. **You carry the risk of losing access.**
+- Use only accounts that belong to you.
+- Signing in is manual. agya never reads, copies or enters codes, passwords or tokens.
+
+## Install
+
+Needs Rust (`cargo`), the Antigravity CLI (`agy`) and Chrome or Chromium. No sudo. Run again to update.
+
+```bash
+git clone https://github.com/Zohaib8090/agya.git
+```
+```bash
+./agya/install.sh
+```
+
+It puts `agya` in `~/.local/bin` and adds an **agya** entry to the app menu. Remove with `install.sh --uninstall` (accounts are kept).
+
+## Use
+
+```bash
+agya
+```
+
+| Key | Action |
+|---|---|
+| a | add an account (next free `accNN`) |
+| b | open its Chrome profile (sign in to Google yourself) |
+| l | sign in to AGY yourself, then `/exit` |
+| s | AGY session in a new window; repeat with other accounts to run several at once |
+| h | AGY session in this terminal |
+| u | tasks use this account first |
+| n | note, e.g. which account it is |
+| r / R | check quota of one / all |
+| q | quit |
+
+Headless task on an idle account with quota, for example from another coding agent:
+
+```bash
+agya run -- -p "TASK" --mode plan --sandbox --add-dir /path/to/project
+```
+
+Exit codes: 3 means no account is available, 4 means AGY was denied an action or answered nothing. `agya help` lists the other commands.
+
+## How it behaves
+
+- A task that runs out of quota moves to the next account only in `--mode plan`. Writing tasks are not repeated.
+- `run` skips accounts that a session or another task is using.
+- Conversations belong to one account.
+- Sessions have the account's folder as `HOME`; git settings are passed through, other home settings (ssh etc.) are not.
+- Accounts are kept apart by a separate `HOME` and no session bus, so AGY stores each sign-in in that folder.
+- `~/.local/share/agy-accounts` holds live sign-ins (owner only). Never share it, commit it or back it up off your computer.
+
+## Status
+
+Early. Seven tests run against a fake `agy`. Tried with real AGY 1.5.25: two accounts signed in side by side and showing quota.
+
+Not yet tested: switching when a real quota runs out, new session windows in Konsole or tmux, how long sign-ins last, installing in a virtual machine.
+
+## Tests
+
+```bash
+cargo test
+```
+
+## Licence
+
+[GPL-3.0-only](LICENSE). Copyright (C) 2026 Zohaib Baig. No warranty.

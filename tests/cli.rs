@@ -1,0 +1,160 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::Duration;
+
+// Behaves like agy: quota and sign-in come from files inside $HOME.
+const FAKE: &str = r#"#!/bin/sh
+if [ "$1" = usage ]; then
+  [ -f "$HOME/left" ] || { echo "Error: Please sign in to view account usage." >&2; exit 1; }
+  printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":%s,"reset_time":"2026-12-12T15:00:00Z"}]}]}}}' "$(cat "$HOME/left")"
+elif [ $# = 0 ]; then
+  echo "$PWD $DBUS_SESSION_BUS_ADDRESS" > "$HOME/session"
+elif [ -f "$HOME/runs_out" ]; then echo 0 > "$HOME/left"; echo "quota reached" >&2; exit 1
+elif [ -f "$HOME/denied" ]; then echo '{"status":"SUCCESS","response":"","denied_actions":[{"action":"command"}]}'
+else a="${HOME%/home}"; echo "done in ${a##*/}"
+fi
+"#;
+
+struct Setup(PathBuf);
+
+impl Setup {
+    fn new(test: &str) -> Setup {
+        let root = std::env::temp_dir().join(format!("agya-{}-{test}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        script(&root.join("agy"), FAKE);
+        Setup(root)
+    }
+    fn call(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_agya"))
+            .args(args)
+            .env("AGY_BIN", self.0.join("agy"))
+            .env("AGY_ACCOUNTS_DIR", self.0.join("data"))
+            .env("AGYA_TERMINAL", self.0.join("terminal"))
+            .output()
+            .unwrap()
+    }
+    fn code(&self, args: &[&str]) -> i32 {
+        self.call(args).status.code().unwrap()
+    }
+    fn out(&self, args: &[&str]) -> String {
+        String::from_utf8(self.call(args).stdout).unwrap()
+    }
+    fn home(&self, name: &str) -> PathBuf {
+        self.0.join("data/accounts").join(name).join("home")
+    }
+    fn account(&self, name: &str, left: Option<&str>, flag: Option<&str>) {
+        assert_eq!(self.code(&["add", name]), 0);
+        if let Some(left) = left {
+            fs::write(self.home(name).join("left"), left).unwrap();
+        }
+        if let Some(flag) = flag {
+            fs::write(self.home(name).join(flag), "1").unwrap();
+        }
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn script(path: &PathBuf, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+const PLAN: [&str; 6] = ["run", "--", "-p", "hi", "--mode", "plan"];
+
+#[test]
+fn folders_private_and_names_checked() {
+    let s = Setup::new("names");
+    s.account("a", None, None);
+    for dir in ["data", "data/accounts/a", "data/accounts/a/home"] {
+        assert_eq!(fs::metadata(s.0.join(dir)).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    for bad in ["../x", "A", "", "a/b"] {
+        assert_eq!(s.code(&["add", bad]), 2);
+    }
+    assert!(s.out(&["add"]).contains("acc01"));
+}
+
+#[test]
+fn status_and_notes() {
+    let s = Setup::new("status");
+    s.account("a", Some("0"), None);
+    s.account("b", Some("0.5"), None);
+    s.account("c", None, None);
+    assert_eq!(s.code(&["note", "b", "work", "mail"]), 0);
+    let out = s.out(&["status"]);
+    assert!(out.contains("| a | quota used up | 0% |"), "{out}");
+    assert!(out.contains("| b | ready | 50% |"), "{out}");
+    assert!(out.contains("work mail"), "note must survive a check: {out}");
+    assert!(out.contains("| c | sign-in needed |"), "{out}");
+    assert_eq!(fs::read_to_string(s.0.join("data/accounts.md")).unwrap(), out);
+}
+
+#[test]
+fn run_skips_unusable_and_honours_preferred() {
+    let s = Setup::new("pick");
+    s.account("a", Some("0"), None);
+    s.account("b", None, None);
+    s.account("c", Some("0.4"), None);
+    s.account("d", Some("0.4"), None);
+    assert_eq!(s.out(&PLAN).trim(), "done in c");
+    assert_eq!(s.code(&["use", "d"]), 0);
+    assert_eq!(s.out(&PLAN).trim(), "done in d");
+}
+
+#[test]
+fn only_read_only_tasks_move_on() {
+    let s = Setup::new("move");
+    s.account("a", Some("0.1"), Some("runs_out"));
+    s.account("b", Some("0.9"), None);
+    assert_eq!(s.out(&PLAN).trim(), "done in b");
+    fs::write(s.home("a").join("left"), "0.1").unwrap();
+    let write = s.call(&["run", "--", "-p", "hi", "--mode", "accept-edits"]);
+    assert!(!write.status.success());
+    assert!(String::from_utf8_lossy(&write.stderr).contains("not repeated"));
+    assert!(write.stdout.is_empty());
+}
+
+#[test]
+fn refusals() {
+    let s = Setup::new("refuse");
+    s.account("a", Some("0"), None);
+    assert_eq!(s.code(&PLAN), 3);
+    assert_eq!(s.code(&["run", "--", "--dangerously-skip-permissions"]), 2);
+    assert_eq!(s.code(&["login", "a"]), 2, "login needs a person at a terminal");
+    assert_eq!(s.code(&[]), 2, "screen needs a terminal");
+}
+
+#[test]
+fn denied_action_is_not_success() {
+    let s = Setup::new("denied");
+    s.account("a", Some("0.5"), Some("denied"));
+    assert_eq!(s.code(&PLAN), 4);
+}
+
+#[test]
+fn sessions_are_separate_and_keep_accounts_busy() {
+    let s = Setup::new("session");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    assert_eq!(s.code(&["session", "a", "--dir", s.0.to_str().unwrap()]), 0);
+    let seen = fs::read_to_string(s.home("a").join("session")).unwrap();
+    assert_eq!(seen.trim(), format!("{} unix:path=/nonexistent", s.0.display()));
+    assert!(!s.home("b").join("session").exists());
+
+    // A session that stays open: `run` must leave that account alone.
+    let slow = FAKE.replace("elif [ $# = 0 ]; then", "elif [ $# = 0 ]; then\n  sleep 3");
+    script(&s.0.join("agy"), &slow);
+    script(&s.0.join("terminal"), "#!/bin/sh\nexec \"$@\"\n");
+    assert_eq!(s.code(&["session", "a", "--window", "--dir", "/"]), 0);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(s.out(&PLAN).trim(), "done in b");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(s.out(&PLAN).trim(), "done in a");
+}
