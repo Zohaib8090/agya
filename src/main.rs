@@ -17,7 +17,7 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
   agya use NAME             make tasks use this account first
   agya note NAME TEXT       remember which account this is
   agya conversations [NAME] list saved conversations (shared by all accounts)
-  agya session NAME --conversation ID
+  agya session NAME --conversation ID   (or --last for the newest one)
                             continue that conversation on this account
   agya share                share conversations between all accounts (automatic
                             for new work; run once for accounts you already use)
@@ -57,6 +57,7 @@ fn command(args: &[String]) -> core::Res<i32> {
             let name = name()?;
             let split = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
             let (mut dir, mut window, mut task, mut mode, mut conversation) = (None, false, None, None, None);
+            let mut last = false;
             let mut options = rest[1..split.max(1)].iter();
             while let Some(option) = options.next() {
                 let mut value = || options.next().cloned().ok_or(format!("{option} needs a value"));
@@ -66,6 +67,7 @@ fn command(args: &[String]) -> core::Res<i32> {
                     "--task" => task = Some(value()?),
                     "--mode" => mode = Some(value()?),
                     "--conversation" => conversation = Some(value()?),
+                    "--last" => last = true,
                     other => return Err(format!("unknown option: {other}")),
                 }
             }
@@ -75,6 +77,9 @@ fn command(args: &[String]) -> core::Res<i32> {
             };
             let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
             let mut agy: Vec<String> = rest.get(split + 1..).unwrap_or_default().to_vec();
+            if last && conversation.is_none() {
+                conversation = Some(core::latest_conversation().ok_or("there is no saved conversation yet")?);
+            }
             if let Some(id) = conversation {
                 if !core::valid_conversation_id(&id) {
                     return Err("a conversation ID has only letters a-f, digits and dashes; see: agya conversations".into());
@@ -91,7 +96,13 @@ fn command(args: &[String]) -> core::Res<i32> {
                 core::session_window(name, &dir, &agy)?;
                 println!("Opened a window for {name}.");
             } else {
-                return core::session(name, &dir, &agy);
+                let (code, used) = core::session(name, &dir, &agy)?;
+                if let Some(id) = used {
+                    println!("\nConversation: {id}");
+                    println!("Continue it on another account: agya session ACCOUNT --conversation {id}");
+                    println!("or the same one again with: agya session ACCOUNT --last");
+                }
+                return Ok(code);
             }
         }
         Some("use") => core::set_preferred(name()?)?,

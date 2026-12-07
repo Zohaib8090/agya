@@ -479,3 +479,27 @@ fn continue_a_conversation_on_another_account() {
     assert_eq!(s.code(&["conversations", "b"]), 0);
     assert_eq!(s.code(&["conversations", "zz"]), 2);
 }
+
+#[test]
+fn session_reports_and_repeats_the_conversation() {
+    let s = Setup::new("lastconv");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    let dir = s.0.join("data/shared/antigravity-cli/conversations");
+    let old = "00000000-0000-0000-0000-000000000001";
+    fs::write(dir.join(format!("{old}.db")), "x").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let new = "00000000-0000-0000-0000-000000000002";
+    // The fake agy writes a conversation during the session.
+    let fake = fs::read_to_string(s.0.join("agy")).unwrap().replace(
+        r#"echo "$*" > "$HOME/args""#,
+        &format!(r#"echo "$*" > "$HOME/args"; echo x > "{}/{new}.db""#, dir.display()),
+    );
+    script(&s.0.join("agy"), &fake);
+    let out = s.out(&["session", "a", "--dir", s.0.to_str().unwrap()]);
+    assert!(out.contains(&format!("Conversation: {new}")), "{out}");
+    assert!(!out.contains(old));
+    // --last continues the newest one on another account.
+    assert_eq!(s.code(&["session", "b", "--dir", s.0.to_str().unwrap(), "--last"]), 0);
+    assert_eq!(fs::read_to_string(s.home("b").join("args")).unwrap().trim(), format!("--conversation {new}"));
+}

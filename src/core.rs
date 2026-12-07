@@ -437,7 +437,8 @@ pub fn login(name: &str) -> Res<Info> {
 }
 
 /// Interactive AGY session in `dir`. Several may run at once.
-pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<i32> {
+/// Returns the exit code and the conversation that was used or started during the session.
+pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<(i32, Option<String>)> {
     require(name)?;
     safe(args)?;
     if !dir.is_dir() {
@@ -447,8 +448,32 @@ pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<i32> {
     let mark = busy_file(name)?;
     // Shared: more sessions may join, but `run` leaves this account alone.
     let _ = mark.try_lock_shared();
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_secs().saturating_sub(1);
     let status = interactive(name, dir)?.args(args).status().map_err(text)?;
-    Ok(status.code().unwrap_or(1))
+    let used = recent_conversations().into_iter().find(|(_, changed)| *changed >= started).map(|(id, _)| id);
+    Ok((status.code().unwrap_or(1), used))
+}
+
+/// Saved conversations, newest first: (ID, last change as Unix seconds).
+pub fn recent_conversations() -> Vec<(String, u64)> {
+    let dir = data_dir().join("shared/antigravity-cli/conversations");
+    let mut found: Vec<(String, u64)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let id = file.strip_suffix(".db")?.to_string();
+            let changed = entry.metadata().ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+            valid_conversation_id(&id).then_some((id, changed))
+        })
+        .collect();
+    found.sort_by(|a, b| b.1.cmp(&a.1));
+    found
+}
+
+pub fn latest_conversation() -> Option<String> {
+    recent_conversations().into_iter().next().map(|(id, _)| id)
 }
 
 pub fn valid_conversation_id(id: &str) -> bool {

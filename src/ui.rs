@@ -23,6 +23,13 @@ enum Ask {
     Continue,
 }
 
+fn ended(name: &str, used: Option<String>) -> String {
+    match used {
+        Some(id) => format!("Session for {name} ended. Conversation: {id}\nTo continue it on another account: select it and press c, then Enter."),
+        None => format!("Session for {name} ended."),
+    }
+}
+
 struct App {
     state: core::State,
     names: Vec<String>,
@@ -128,7 +135,7 @@ impl App {
                 let label = match ask {
                     Ask::Note => "Note for this account",
                     Ask::Window | Ask::Here => "Project folder",
-                    Ask::Continue => "Conversation ID to continue (list them with: agya conversations)",
+                    Ask::Continue => "Conversation to continue (the newest is filled in; others: agya conversations)",
                 };
                 format!("{label} (Enter = OK, Esc = cancel):\n{value}█")
             }
@@ -166,15 +173,15 @@ impl App {
                 }
                 let args = ["--conversation".to_string(), value.trim().to_string()];
                 let dir = PathBuf::from(&self.folder);
-                Self::outside(terminal, || core::session(&name, &dir, &args))?;
-                self.message = format!("Session for {name} ended.");
+                let (_, used) = Self::outside(terminal, || core::session(&name, &dir, &args))?;
+                self.message = ended(&name, used);
                 self.refresh(vec![name]);
             }
             Ask::Here => {
                 let dir = PathBuf::from(&value);
-                Self::outside(terminal, || core::session(&name, &dir, &[]))?;
+                let (_, used) = Self::outside(terminal, || core::session(&name, &dir, &[]))?;
                 self.folder = value;
-                self.message = format!("Session for {name} ended.");
+                self.message = ended(&name, used);
                 self.refresh(vec![name]);
             }
         }
@@ -239,7 +246,9 @@ impl App {
             }
             KeyCode::Char('c') => {
                 self.selected()?;
-                self.input = Some((Ask::Continue, String::new()));
+                // The newest conversation is filled in: just press Enter to continue it.
+                let newest = core::latest_conversation().unwrap_or_default();
+                self.input = Some((Ask::Continue, newest));
             }
             KeyCode::Char('n') => {
                 let name = self.selected()?;
