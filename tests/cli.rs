@@ -297,3 +297,111 @@ fn backup_needs_a_person_at_a_terminal() {
     assert_eq!(s.code(&["export", "x.gpg"]), 2);
     assert_eq!(s.code(&["import", "x.gpg"]), 2);
 }
+
+fn without_override(s: &Setup, args: &[&str], extra: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agya"));
+    command
+        .args(args)
+        .env_remove("AGYA_TERMINAL")
+        .env_remove("TMUX")
+        .env_remove("TERMINAL")
+        .env("XDG_CURRENT_DESKTOP", "none")
+        .env("HOME", &s.0)
+        .env("AGY_BIN", s.0.join("agy"))
+        .env("AGY_ACCOUNTS_DIR", s.0.join("data"))
+        .env("PATH", format!("{}:/usr/bin:/bin", s.0.display()));
+    for (k, v) in extra {
+        command.env(k, v);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn terminal_choice_follows_the_system_and_the_user() {
+    let s = Setup::new("terminal");
+    let shown = |extra: &[(&str, &str)]| String::from_utf8(without_override(&s, &["terminal"], extra).stdout).unwrap();
+    script(&s.0.join("xdg-terminal-exec"), "#!/bin/sh\nexec \"$@\"\n");
+    assert!(shown(&[]).contains("xdg-terminal-exec (system default)"), "{}", shown(&[]));
+    fs::remove_file(s.0.join("xdg-terminal-exec")).unwrap();
+
+    script(&s.0.join("myterm"), "#!/bin/sh\nexec \"$@\"\n");
+    let out = shown(&[("TERMINAL", "myterm")]);
+    assert!(out.contains("myterm -e") && out.contains("$TERMINAL"), "{out}");
+
+    let desktop = s.0.join(".config");
+    fs::create_dir_all(&desktop).unwrap();
+    fs::write(desktop.join("kdeglobals"), "[General]\nTerminalApplication=myterm\n").unwrap();
+    let out = shown(&[("XDG_CURRENT_DESKTOP", "KDE")]);
+    assert!(out.contains("KDE default") && out.contains("myterm"), "{out}");
+
+    assert!(without_override(&s, &["terminal", "set", "myterm", "-x"], &[]).status.success());
+    let out = shown(&[("TERMINAL", "other")]);
+    assert!(out.contains("myterm -x") && out.contains("your setting"), "{out}");
+    assert_eq!(without_override(&s, &["terminal", "set", "nonexistent-term"], &[]).status.code(), Some(2));
+    assert!(without_override(&s, &["terminal", "reset"], &[]).status.success());
+    assert!(!s.0.join("data/terminal").exists());
+}
+
+#[test]
+fn window_opens_in_the_chosen_terminal() {
+    let s = Setup::new("chosenterm");
+    s.account("a", Some("0.5"), None);
+    script(&s.0.join("myterm"), "#!/bin/sh\nprintf \"%s\\n\" \"$1\" > \"$HOME/terminal-used\"\nshift\nexec \"$@\"\n");
+    let out = without_override(&s, &["session", "a", "--window", "--dir", "/"], &[("TERMINAL", "myterm")]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // The window starts on its own; wait for it instead of guessing a delay.
+    let used = s.0.join("terminal-used");
+    let seen = (0..100)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::read_to_string(&used).ok().filter(|text| !text.trim().is_empty())
+        })
+        .unwrap_or_default();
+    assert_eq!(seen.trim(), "-e");
+}
+
+/// A fake terminal: a program named like a real one that starts `agya` inside it, as a window would.
+fn inside(s: &Setup, name: &str, args: &str, extra: &[(&str, &str)]) -> Output {
+    script(&s.0.join(name), &format!("#!/bin/sh\n{} {args}\n", env!("CARGO_BIN_EXE_agya")));
+    let mut command = Command::new(s.0.join(name));
+    command
+        .env_remove("AGYA_TERMINAL")
+        .env_remove("TMUX")
+        .env_remove("TERMINAL")
+        .env("XDG_CURRENT_DESKTOP", "KDE")
+        .env("XDG_DATA_DIRS", s.0.join("share"))
+        .env("HOME", &s.0)
+        .env("AGY_BIN", s.0.join("agy"))
+        .env("AGY_ACCOUNTS_DIR", s.0.join("data"))
+        .env("PATH", format!("{}:/usr/bin:/bin", s.0.display()));
+    for (k, v) in extra {
+        command.env(k, v);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn follows_the_terminal_it_runs_in() {
+    let s = Setup::new("ancestor");
+    fs::create_dir_all(s.0.join(".config")).unwrap();
+    fs::write(s.0.join(".config/kdeglobals"), "TerminalApplication=konsole\n").unwrap();
+    script(&s.0.join("konsole"), "#!/bin/sh\n");
+    // Inside xterm, even though the desktop setting names konsole.
+    let out = String::from_utf8(inside(&s, "xterm", "terminal", &[]).stdout).unwrap();
+    assert!(out.contains("xterm -e") && out.contains("the terminal you are in"), "{out}");
+}
+
+#[test]
+fn unknown_terminal_is_reported_not_replaced() {
+    let s = Setup::new("unknownterm");
+    s.account("a", Some("0.5"), None);
+    fs::create_dir_all(s.0.join("share/applications")).unwrap();
+    fs::write(s.0.join("share/applications/zterm.desktop"), "[Desktop Entry]\nExec=/opt/zterm %U\nCategories=System;TerminalEmulator;\n").unwrap();
+    script(&s.0.join("konsole"), "#!/bin/sh\ntouch \"$HOME/konsole-opened\"\n");
+    let out = inside(&s, "zterm", "session a --window --dir /", &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("zterm") && err.contains("key h"), "{err}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!s.0.join("konsole-opened").exists(), "must not open another terminal");
+}

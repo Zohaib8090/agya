@@ -84,6 +84,28 @@ agya status
 - Browser profiles are not included, so sign in to Chrome again if you need it.
 - Google may still ask for a new sign-in, for example if the saved one expired. Restoring on a different computer has not been tried yet.
 
+## Which terminal opens
+
+New session windows (`s`, `--window`) open in the terminal you are already using: agya looks up its own process tree for the terminal window it runs in. If it is not running in one (for example it was started from another program), it falls back to your system default. In order: your own setting, tmux, the terminal you are in, `xdg-terminal-exec`, `$TERMINAL`, the default recorded by KDE, GNOME or Xfce, `x-terminal-emulator`, and finally the first common terminal it finds.
+
+If your terminal is one agya cannot ask to run a command, it says so and does not open a different terminal; use key `h` to run the session in the same window, or `agya terminal set`.
+
+```bash
+agya terminal
+```
+
+shows what it will use and why. To use a different one:
+
+```bash
+agya terminal set 'xfce4-terminal -x'
+```
+
+```bash
+agya terminal reset
+```
+
+Linux only; Windows and macOS are not supported.
+
 ## How it behaves
 
 - A task that runs out of quota moves to the next account only in `--mode plan`. Writing tasks are not repeated.
@@ -95,7 +117,7 @@ agya status
 
 ## Status
 
-Early. Sixteen tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
+Early. Twenty tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
 Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 

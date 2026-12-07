@@ -16,6 +16,9 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
                             in plan mode unless --mode says otherwise
   agya use NAME             make tasks use this account first
   agya note NAME TEXT       remember which account this is
+  agya terminal             show which terminal new windows use
+  agya terminal set 'CMD'   use another, e.g. 'xfce4-terminal -x'
+  agya terminal reset       go back to the system default
   agya status [--cached]    quota for every account
   agya run [--account NAME] -- ARGS
                             headless agy task on an idle account with quota
@@ -97,6 +100,21 @@ fn command(args: &[String]) -> core::Res<i32> {
             let rest = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
             return core::run(rest, only);
         }
+        Some("terminal") => match rest.first().map(String::as_str) {
+            None => {
+                let (command, why) = core::default_terminal("agya")?;
+                println!("New windows use: {}\nChosen by: {why}", command.join(" "));
+            }
+            Some("set") => {
+                core::set_terminal(&rest[1..].join(" "))?;
+                println!("Saved. Check with: agya terminal");
+            }
+            Some("reset") => {
+                core::set_terminal("")?;
+                println!("Back to the system default.");
+            }
+            Some(_) => return Err("use: agya terminal, agya terminal set \"CMD\", or agya terminal reset".into()),
+        },
         Some("export") => {
             let file = PathBuf::from(rest.first().ok_or("give a file name, for example: agya export agya-backup.gpg")?);
             let count = backup::export(&file)?;

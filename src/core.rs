@@ -388,20 +388,181 @@ pub fn session_window(name: &str, dir: &Path, args: &[String]) -> Res<()> {
     if !dir.is_dir() {
         return Err(format!("not a folder: {}", dir.display()));
     }
-    let terminal: Vec<String> = if let Ok(chosen) = env::var("AGYA_TERMINAL") {
-        chosen.split_whitespace().map(String::from).collect()
-    } else if env::var_os("TMUX").is_some() {
-        vec!["tmux".into(), "new-window".into(), "-n".into(), name.into()]
-    } else {
-        [("konsole", "-e"), ("kitty", "--"), ("alacritty", "-e"), ("foot", "--"), ("xterm", "-e")]
-            .iter()
-            .find(|(program, _)| find(program).is_some())
-            .map(|(program, flag)| vec![program.to_string(), flag.to_string()])
-            .ok_or("no terminal program found; use h to run it here")?
-    };
-    let (program, rest) = terminal.split_first().ok_or("AGYA_TERMINAL is empty")?;
+    let (terminal, _) = default_terminal(name)?;
+    let (program, rest) = terminal.split_first().ok_or("the terminal setting is empty")?;
     let me = env::current_exe().map_err(text)?;
     detached(Command::new(program).args(rest).arg(me).args(["session", name, "--dir"]).arg(dir).arg("--").args(args))
+}
+
+fn words(line: &str) -> Vec<String> {
+    line.split_whitespace().map(String::from).collect()
+}
+
+/// How a terminal program wants to be told "run this command", if we know it.
+fn known_flag(base: &str) -> Option<&'static [&'static str]> {
+    Some(match base {
+        "xfce4-terminal" | "terminator" | "mate-terminal" => &["-x"],
+        "gnome-terminal" | "ptyxis" => &["--"],
+        "wezterm" => &["start", "--"],
+        "kitty" | "foot" | "xdg-terminal-exec" => &[],
+        "konsole" | "alacritty" | "ghostty" | "xterm" | "lxterminal" | "qterminal" | "tilix" | "urxvt" | "st"
+        | "kgx" | "x-terminal-emulator" => &["-e"],
+        _ => return None,
+    })
+}
+
+fn base_name(program: &str) -> &str {
+    Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program)
+}
+
+/// For a program you chose yourself: the usual flag, or `-e` when we do not know it.
+fn run_flag(program: &str) -> Vec<String> {
+    known_flag(base_name(program)).unwrap_or(&["-e"]).iter().map(|f| f.to_string()).collect()
+}
+
+/// Names of programs that the desktop lists as terminal emulators.
+fn listed_terminals() -> Vec<String> {
+    let mut dirs: Vec<PathBuf> = vec![home().join(".local/share/applications")];
+    let data = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    dirs.extend(data.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("applications")));
+    let mut names = Vec::new();
+    for dir in dirs {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(text) = fs::read_to_string(entry.path()) else { continue };
+            let is_terminal = text.lines().any(|l| l.starts_with("Categories=") && l.contains("TerminalEmulator"));
+            let program = text.lines().find_map(|l| l.strip_prefix("Exec=")).and_then(|l| l.split_whitespace().next());
+            if let (true, Some(program)) = (is_terminal, program) {
+                names.push(base_name(program).to_string());
+            }
+        }
+    }
+    names
+}
+
+/// The terminal window this program is running in, if any: look up the process tree.
+fn running_terminal() -> Res<Option<(Vec<String>, String)>> {
+    let known = listed_terminals();
+    let mut pid = std::process::id();
+    for _ in 0..30 {
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return Ok(None) };
+        let Some((front, rest)) = stat.rsplit_once(')') else { return Ok(None) };
+        let comm = front.split_once('(').map_or("", |(_, c)| c).to_string();
+        let parent: u32 = rest.split_whitespace().nth(1).and_then(|p| p.parse().ok()).unwrap_or(0);
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok();
+        let exe_name = exe.as_deref().and_then(|e| e.file_name()).and_then(|n| n.to_str()).unwrap_or("").to_string();
+        for raw in [comm, exe_name] {
+            let name = match raw.as_str() {
+                "gnome-terminal-server" | "gnome-terminal-" => "gnome-terminal",
+                "wezterm-gui" => "wezterm",
+                other => other,
+            };
+            if name.is_empty() || !(known_flag(name).is_some() || known.iter().any(|k| k == name)) {
+                continue;
+            }
+            return match known_flag(name) {
+                Some(flag) => {
+                    let program = find(name).map_or_else(|| name.to_string(), |p| p.to_string_lossy().into_owned());
+                    let mut command = vec![program];
+                    command.extend(flag.iter().map(|f| f.to_string()));
+                    Ok(Some((command, format!("the terminal you are in ({name})"))))
+                }
+                None => Err(format!(
+                    "You are using {name}, and agya does not know how to ask it to run a command. \
+                     Use key h to open the session in this window, or run: agya terminal set 'PROGRAM FLAG' (for example 'xterm -e')."
+                )),
+            };
+        }
+        if parent <= 1 {
+            break;
+        }
+        pid = parent;
+    }
+    Ok(None)
+}
+
+fn program_with_flag(program: &str) -> Option<Vec<String>> {
+    let path = if program.contains('/') { Some(PathBuf::from(program)) } else { find(program) }?;
+    let mut out = vec![path.to_string_lossy().into_owned()];
+    out.extend(run_flag(program));
+    Some(out)
+}
+
+fn setting(file: &Path, key: &str) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let line = text.lines().find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('='))?;
+    Some(line.trim().trim_matches('"').trim_matches('\'').to_string())
+}
+
+pub fn terminal_file() -> PathBuf {
+    data_dir().join("terminal")
+}
+
+/// The terminal for new windows, and where that choice came from. Order: your own
+/// setting, tmux, the terminal agya is running in, the freedesktop default (`xdg-terminal-exec`), `$TERMINAL`, the
+/// default your desktop (KDE, GNOME, Xfce) records, Debian's `x-terminal-emulator`,
+/// then the first common terminal found.
+pub fn default_terminal(name: &str) -> Res<(Vec<String>, String)> {
+    let found = |command: Vec<String>, why: &str| Ok((command, why.to_string()));
+    if let Ok(chosen) = env::var("AGYA_TERMINAL") {
+        return found(words(&chosen), "AGYA_TERMINAL");
+    }
+    if let Ok(chosen) = fs::read_to_string(terminal_file()) {
+        if !chosen.trim().is_empty() {
+            return found(words(&chosen), "your setting (agya terminal set)");
+        }
+    }
+    if env::var_os("TMUX").is_some() {
+        return found(vec!["tmux".into(), "new-window".into(), "-n".into(), name.into()], "you are inside tmux");
+    }
+    if let Some(found_here) = running_terminal()? {
+        return Ok(found_here);
+    }
+    if let Some(command) = program_with_flag("xdg-terminal-exec") {
+        return found(command, "xdg-terminal-exec (system default)");
+    }
+    if let Some(command) = env::var("TERMINAL").ok().and_then(|t| program_with_flag(t.split_whitespace().next()?)) {
+        return found(command, "$TERMINAL");
+    }
+    let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase();
+    let config = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
+    let mut from_desktop: Option<(String, &str)> = None;
+    if desktop.contains("KDE") {
+        from_desktop = setting(&config.join("kdeglobals"), "TerminalApplication").map(|t| (t, "KDE default"));
+    } else if desktop.contains("XFCE") {
+        from_desktop = setting(&config.join("xfce4/helpers.rc"), "TerminalEmulator").map(|t| (t, "Xfce default"));
+    } else if desktop.contains("GNOME") && find("gsettings").is_some() {
+        let mut ask = Command::new("gsettings");
+        ask.args(["get", "org.gnome.desktop.default-applications.terminal", "exec"]);
+        from_desktop = output_within(ask, Duration::from_secs(5))
+            .map(|(out, _)| (out.trim().trim_matches('\'').to_string(), "GNOME default"));
+    }
+    if let Some((program, why)) = from_desktop {
+        if let Some(command) = program.split_whitespace().next().and_then(program_with_flag) {
+            return found(command, why);
+        }
+    }
+    if let Some(command) = program_with_flag("x-terminal-emulator") {
+        return found(command, "x-terminal-emulator (system default)");
+    }
+    for program in ["konsole", "gnome-terminal", "xfce4-terminal", "ptyxis", "kitty", "alacritty", "foot", "wezterm", "xterm"] {
+        if let Some(command) = program_with_flag(program) {
+            return found(command, "first terminal found (no default is set)");
+        }
+    }
+    Err("no terminal program found; run `agya terminal set \"PROGRAM -e\"` or use key h".into())
+}
+
+pub fn set_terminal(command: &str) -> Res<()> {
+    private_dir(&data_dir())?;
+    if command.trim().is_empty() {
+        let _ = fs::remove_file(terminal_file());
+        return Ok(());
+    }
+    let first = command.split_whitespace().next().unwrap_or_default();
+    if program_with_flag(first).is_none() {
+        return Err(format!("{first} was not found"));
+    }
+    fs::write(terminal_file(), format!("{}\n", command.trim())).map_err(text)
 }
 
 fn safe(args: &[String]) -> Res<()> {
