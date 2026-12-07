@@ -262,6 +262,12 @@ pub fn next_name() -> Res<String> {
 }
 
 pub fn add(name: &str) -> Res<()> {
+    add_empty(name)?;
+    share_conversations(name, true)
+}
+
+/// Folders only: used when restoring, where the sign-in folder is put in place afterwards.
+pub fn add_empty(name: &str) -> Res<()> {
     let base = account_dir(name)?;
     for path in [data_dir(), data_dir().join("accounts"), base.clone(), base.join("home"), base.join("chrome")] {
         private_dir(&path)?;
@@ -356,12 +362,75 @@ pub fn in_use(name: &str) -> bool {
     busy_file(name).is_ok_and(|f| f.try_lock().is_err())
 }
 
+const SHARED_DIRS: [&str; 5] = ["conversations", "brain", "implicit", "annotations", "presence"];
+const SHARED_FILES: [&str; 3] = ["conversation_summaries.db", "jetbox_summaries_proto.pb", "history.jsonl"];
+
+/// Move what is in `from` into `to`; names that already exist in `to` stay where they are.
+pub fn merge_dir(from: &Path, to: &Path) -> Res<()> {
+    fs::create_dir_all(to).map_err(text)?;
+    for entry in fs::read_dir(from).map_err(text)?.flatten() {
+        let target = to.join(entry.file_name());
+        if target.symlink_metadata().is_err() {
+            fs::rename(entry.path(), target).map_err(text)?;
+        }
+    }
+    Ok(())
+}
+
+/// Conversations live in one shared folder, so any account can continue them. Only the
+/// sign-in stays per account. `held` is true when the caller already holds the account.
+pub fn share_conversations(name: &str, held: bool) -> Res<()> {
+    let cli = account_dir(name)?.join("home/.gemini/antigravity-cli");
+    let shared = data_dir().join("shared/antigravity-cli");
+    for path in [data_dir(), data_dir().join("shared"), shared.clone(), cli.clone()] {
+        private_dir(&path)?;
+    }
+    // Relative, so the links still work after the data folder is moved or restored.
+    let up = PathBuf::from("../../../../../shared/antigravity-cli");
+    for item in SHARED_DIRS.iter().chain(SHARED_FILES.iter()) {
+        let (local, target, link) = (cli.join(item), shared.join(item), up.join(item));
+        let is_dir = SHARED_DIRS.contains(item);
+        if is_dir {
+            private_dir(&target)?;
+        }
+        match local.symlink_metadata() {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if fs::read_link(&local).ok().as_deref() == Some(link.as_path()) {
+                    continue;
+                }
+                fs::remove_file(&local).map_err(text)?;
+            }
+            Ok(_) => {
+                if !held && in_use(name) {
+                    return Err(format!("{name} is in use; close its sessions first, then try again"));
+                }
+                let kept = cli.join(format!("{item}.before-sharing"));
+                if is_dir {
+                    merge_dir(&local, &target)?;
+                    if fs::remove_dir(&local).is_err() {
+                        fs::rename(&local, &kept).map_err(text)?;
+                    }
+                } else if target.symlink_metadata().is_err() {
+                    fs::rename(&local, &target).map_err(text)?;
+                } else {
+                    // Two different indexes cannot be merged; keep this one aside, untouched.
+                    fs::rename(&local, &kept).map_err(text)?;
+                }
+            }
+            Err(_) => {}
+        }
+        std::os::unix::fs::symlink(&link, &local).map_err(text)?;
+    }
+    Ok(())
+}
+
 /// The owner signs in at the keyboard.
 pub fn login(name: &str) -> Res<Info> {
     require(name)?;
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err("login must be run by you in a terminal".into());
     }
+    share_conversations(name, false)?;
     println!("Sign in to the Google account for '{name}', then type /exit.");
     interactive(name, &account_dir(name)?.join("home"))?.status().map_err(text)?;
     check(name, "gemini")
@@ -374,6 +443,7 @@ pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<i32> {
     if !dir.is_dir() {
         return Err(format!("not a folder: {}", dir.display()));
     }
+    share_conversations(name, false)?;
     let mark = busy_file(name)?;
     // Shared: more sessions may join, but `run` leaves this account alone.
     let _ = mark.try_lock_shared();
@@ -582,8 +652,11 @@ fn pick(model: &str, only: Option<&str>, tried: &[String]) -> Res<Option<(String
     names.retain(|n| !tried.contains(n) && only.is_none_or(|o| o == n));
     for name in names {
         let mark = busy_file(&name)?;
-        if mark.try_lock().is_ok() && check(&name, model)?.status == OK {
-            return Ok(Some((name, mark)));
+        if mark.try_lock().is_ok() {
+            share_conversations(&name, true)?;
+            if check(&name, model)?.status == OK {
+                return Ok(Some((name, mark)));
+            }
         }
     }
     Ok(None)

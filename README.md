@@ -110,14 +110,14 @@ Linux only; Windows and macOS are not supported.
 
 - A task that runs out of quota moves to the next account only in `--mode plan`. Writing tasks are not repeated.
 - `run` skips accounts that a session or another task is using.
-- Conversations belong to one account.
+- **Conversations are shared between accounts.** Each account keeps only its own sign-in; the conversations are stored once, so you can switch account and continue the same conversation (`agya run -- --conversation ID ...`, or `--continue`). This is set up automatically when you add, sign in, open a session or run a task. For accounts you already use, run `agya share` once with no sessions open on them. If two accounts both had their own conversation list file, one is kept and the other is saved next to it as `*.before-sharing` (nothing is deleted); conversations stay reachable by their ID.
 - Sessions have the account's folder as `HOME`; git settings are passed through, other home settings (ssh etc.) are not.
 - Accounts are kept apart by a separate `HOME` and no session bus, so AGY stores each sign-in in that folder.
 - `~/.local/share/agy-accounts` holds live sign-ins (owner only). Never share it, commit it or back it up off your computer.
 
 ## Status
 
-Early. Twenty tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
+Early. Twenty-two tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
 Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 

@@ -52,6 +52,9 @@ pub fn export(file: &Path) -> Res<usize> {
         }
     }
     let count = members.len() - 1;
+    if root.join("shared").is_dir() {
+        members.push("shared".to_string());
+    }
     if count == 0 {
         return Err("no account has anything to export yet".into());
     }
@@ -127,12 +130,28 @@ fn merge(stage: &Path) -> Res<(Vec<String>, Vec<String>)> {
             kept.push(name.clone());
             continue;
         }
-        core::add(name)?;
+        core::add_empty(name)?;
         fs::rename(&source, &target).map_err(text)?;
         if let Some(label) = &info.label {
             core::set_label(name, label)?;
         }
         added.push(name.clone());
+    }
+    // Conversations: bring them in, then point every restored account at them.
+    let from = stage.join("shared/antigravity-cli");
+    if real_dir(&stage.join("shared")) && real_dir(&from) {
+        for entry in fs::read_dir(&from).map_err(text)?.flatten() {
+            let to = core::data_dir().join("shared/antigravity-cli").join(entry.file_name());
+            if real_dir(&entry.path()) {
+                core::merge_dir(&entry.path(), &to)?;
+            } else if to.symlink_metadata().is_err() {
+                fs::create_dir_all(to.parent().unwrap_or(Path::new("."))).map_err(text)?;
+                fs::rename(entry.path(), &to).map_err(text)?;
+            }
+        }
+    }
+    for name in &added {
+        core::share_conversations(name, true)?;
     }
     core::with_state(|s| {
         if s.preferred.is_none() {

@@ -16,6 +16,8 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
                             in plan mode unless --mode says otherwise
   agya use NAME             make tasks use this account first
   agya note NAME TEXT       remember which account this is
+  agya share                share conversations between all accounts (automatic
+                            for new work; run once for accounts you already use)
   agya terminal             show which terminal new windows use
   agya terminal set 'CMD'   use another, e.g. 'xfce4-terminal -x'
   agya terminal reset       go back to the system default
@@ -99,6 +101,19 @@ fn command(args: &[String]) -> core::Res<i32> {
             };
             let rest = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
             return core::run(rest, only);
+        }
+        Some("share") => {
+            let mut failed = 0;
+            for name in core::with_state(|s| s.accounts.keys().cloned().collect::<Vec<_>>())? {
+                match core::share_conversations(&name, false) {
+                    Ok(()) => println!("{name}: shared"),
+                    Err(error) => {
+                        failed += 1;
+                        println!("{name}: {error}");
+                    }
+                }
+            }
+            return Ok(i32::from(failed > 0));
         }
         Some("terminal") => match rest.first().map(String::as_str) {
             None => {

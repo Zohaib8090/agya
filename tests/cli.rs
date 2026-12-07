@@ -405,3 +405,61 @@ fn unknown_terminal_is_reported_not_replaced() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(!s.0.join("konsole-opened").exists(), "must not open another terminal");
 }
+
+fn cli(s: &Setup, name: &str) -> PathBuf {
+    s.home(name).join(".gemini/antigravity-cli")
+}
+
+#[test]
+fn conversations_are_shared_between_accounts() {
+    let s = Setup::new("share");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    // Both accounts already have their own conversations (the situation before sharing existed).
+    for (name, id) in [("a", "one"), ("b", "two")] {
+        let dir = cli(&s, name);
+        let _ = fs::remove_file(dir.join("conversations"));
+        fs::remove_dir_all(dir.join("conversations")).ok();
+        fs::create_dir_all(dir.join("conversations")).unwrap();
+        fs::write(dir.join("conversations").join(id), format!("from {name}")).unwrap();
+        fs::remove_file(dir.join("conversation_summaries.db")).ok();
+        fs::write(dir.join("conversation_summaries.db"), format!("index {name}")).unwrap();
+    }
+    let out = s.out(&["share"]);
+    assert!(out.contains("a: shared") && out.contains("b: shared"), "{out}");
+    for name in ["a", "b"] {
+        let dir = cli(&s, name);
+        assert_eq!(fs::read_to_string(dir.join("conversations/one")).unwrap(), "from a");
+        assert_eq!(fs::read_to_string(dir.join("conversations/two")).unwrap(), "from b");
+        assert!(fs::symlink_metadata(dir.join("conversations")).unwrap().file_type().is_symlink());
+        assert!(fs::read_link(dir.join("conversations")).unwrap().is_relative());
+    }
+    // A conversation written through one account is there for the other.
+    fs::write(cli(&s, "a").join("conversations/new"), "x").unwrap();
+    assert!(cli(&s, "b").join("conversations/new").exists());
+    // One index wins; the other is kept aside, not deleted.
+    assert_eq!(fs::read_to_string(cli(&s, "a").join("conversation_summaries.db")).unwrap(), "index a");
+    assert_eq!(fs::read_to_string(cli(&s, "b").join("conversation_summaries.db.before-sharing")).unwrap(), "index b");
+    // Sign-in files stay separate and running again changes nothing.
+    assert!(!fs::symlink_metadata(cli(&s, "a").join("antigravity-oauth-token")).is_ok_and(|m| m.file_type().is_symlink()));
+    assert!(s.out(&["share"]).contains("a: shared"));
+    assert_eq!(fs::read_to_string(cli(&s, "b").join("conversations/two")).unwrap(), "from b");
+}
+
+#[test]
+fn shared_conversations_survive_export_and_import() {
+    let s = Setup::new("sharebackup");
+    script(&s.0.join("gpg"), FAKE_GPG);
+    s.account("a", None, None);
+    s.account("b", None, None);
+    fs::create_dir_all(cli(&s, "a").join(".")).unwrap();
+    fs::write(cli(&s, "a").join("conversations/talk"), "hello").unwrap();
+    fs::write(cli(&s, "a").join("antigravity-oauth-token"), "test value a").unwrap();
+    fs::write(cli(&s, "b").join("antigravity-oauth-token"), "test value b").unwrap();
+    let file = s.0.join("c.gpg");
+    assert!(at_terminal(&s, "data", &format!("export '{}'", file.display())));
+    assert!(at_terminal(&s, "fresh", &format!("import '{}'", file.display())));
+    let restored = s.0.join("fresh/accounts/b/home/.gemini/antigravity-cli");
+    assert_eq!(fs::read_to_string(restored.join("conversations/talk")).unwrap(), "hello");
+    assert_eq!(fs::read_to_string(restored.join("antigravity-oauth-token")).unwrap(), "test value b");
+}
