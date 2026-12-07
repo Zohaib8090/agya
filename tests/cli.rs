@@ -13,6 +13,8 @@ if [ "$1" = usage ]; then
   fi
   [ -f "$HOME/left" ] || { echo "Error: Please sign in to view account usage." >&2; exit 1; }
   printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":%s,"reset_time":"2026-12-12T15:00:00Z"}]}]}}}' "$(cat "$HOME/left")"
+elif [ "$1" = conversations ]; then
+  printf 'Total conversations: 2 (disk 3 MB)\n\nID  SIZE  MODIFIED  STATE  TITLE\n11111111-1111-1111-1111-111111111111  1.0 MB    2026-12-06 09:51  idle    First talk\n22222222-2222-2222-2222-222222222222  2.0 MB    2026-12-07 17:58  idle    Second talk\n'
 elif [ "$1" != -p ]; then
   echo "$*" > "$HOME/args"
   echo "$PWD $DBUS_SESSION_BUS_ADDRESS" > "$HOME/session"
@@ -502,4 +504,29 @@ fn session_reports_and_repeats_the_conversation() {
     // --last continues the newest one on another account.
     assert_eq!(s.code(&["session", "b", "--dir", s.0.to_str().unwrap(), "--last"]), 0);
     assert_eq!(fs::read_to_string(s.home("b").join("args")).unwrap().trim(), format!("--conversation {new}"));
+}
+
+#[test]
+fn screen_lists_conversations_and_continues_one_on_another_account() {
+    let s = Setup::new("convscreen");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    let keys = "(sleep 1; printf '\\033[C'; sleep 1; printf '\\r'; sleep 1; printf 'j'; sleep 1; printf '\\r'; sleep 2; printf 'q'; sleep 1; printf 'q')";
+    let run = format!(
+        "{keys} | script -qec \"stty rows 30 cols 110; '{}'\" /dev/null > /dev/null",
+        env!("CARGO_BIN_EXE_agya")
+    );
+    let status = Command::new("sh")
+        .args(["-c", &run])
+        .env("TERM", "xterm")
+        .env("AGY_BIN", s.0.join("agy"))
+        .env("AGY_ACCOUNTS_DIR", s.0.join("data"))
+        .env("AGYA_TERMINAL", s.0.join("terminal"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Right arrow on a, Enter on the newest conversation, Down to account b, Enter.
+    let args = fs::read_to_string(s.home("b").join("args")).unwrap();
+    assert_eq!(args.trim(), "--conversation 22222222-2222-2222-2222-222222222222");
+    assert!(!s.home("a").join("args").exists());
 }

@@ -480,6 +480,45 @@ pub fn valid_conversation_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conversation {
+    pub id: String,
+    pub size: String,
+    pub modified: String,
+    pub title: String,
+}
+
+/// Read the table printed by `agy conversations list`; newest first.
+pub fn parse_conversations(text: &str) -> Vec<Conversation> {
+    let mut found: Vec<Conversation> = text
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.len() < 6 || words[0].len() != 36 || !valid_conversation_id(words[0]) {
+                return None;
+            }
+            Some(Conversation {
+                id: words[0].to_string(),
+                size: format!("{} {}", words[1], words[2]),
+                modified: format!("{} {}", words[3], words[4]),
+                title: words[6..].join(" ").trim_end_matches('…').trim().to_string(),
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b.modified.cmp(&a.modified));
+    found
+}
+
+/// All saved conversations. They are shared, so any account shows the same list.
+pub fn conversation_list(name: &str) -> Res<Vec<Conversation>> {
+    require(name)?;
+    let mut command = Command::new(agy_bin()?);
+    command.args(["conversations", "list"]).current_dir(account_dir(name)?);
+    account_env(&mut command, name)?;
+    let (stdout, _) = output_within(command, Duration::from_secs(30)).ok_or("could not read the conversation list")?;
+    Ok(parse_conversations(&stdout))
+}
+
 /// Print the saved conversations (they are shared, so any account shows them all).
 pub fn list_conversations(name: Option<&str>) -> Res<i32> {
     let name = match name {
@@ -779,5 +818,24 @@ pub fn run(args: &[String], only: Option<&str>) -> Res<i32> {
             return Ok(0);
         }
         return Ok(done.status.code().filter(|c| *c != 0).unwrap_or(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_conversation_table() {
+        let text = "Total conversations: 2 (disk 3.0 MB)\n\nID  SIZE  MODIFIED  STATE  TITLE\n\
+            11111111-1111-1111-1111-111111111111  1.0 MB    2026-12-06 09:51  idle    First talk (~/project)…\n\
+            22222222-2222-2222-2222-222222222222  416.0 KB  2026-12-07 17:58  idle    (untitled)\n";
+        let list = parse_conversations(text);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "22222222-2222-2222-2222-222222222222");
+        assert_eq!((list[0].size.as_str(), list[0].title.as_str()), ("416.0 KB", "(untitled)"));
+        assert_eq!(list[1].title, "First talk (~/project)");
+        assert_eq!(list[1].modified, "2026-12-06 09:51");
+        assert!(parse_conversations("Error: please sign in").is_empty());
     }
 }

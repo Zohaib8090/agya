@@ -36,7 +36,8 @@ agya
 | l | sign in to AGY yourself, then `/exit` |
 | s | AGY session in a new window; repeat with other accounts to run several at once |
 | h | AGY session in this terminal |
-| c | continue a conversation on this account (the newest is filled in; press Enter) |
+| → (right arrow) | list the saved conversations (the list is shared by all accounts); pick one with Enter, then pick the account to continue it on |
+| c | continue the newest conversation on this account (press Enter) |
 | u | tasks use this account first |
 | n | note, e.g. which account it is |
 | r / R | check quota of one / all |
@@ -118,7 +119,7 @@ Linux only; Windows and macOS are not supported.
 
 ## Status
 
-Early. Twenty-four tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
+Early. Twenty-six tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
 Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 

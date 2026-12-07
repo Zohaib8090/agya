@@ -12,8 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-const KEYS: &str = "↑↓ choose   a add account   b browser   l sign in   s session (new window)   h session here\n\
-                    c continue a conversation   u use first   n note   r check one   R check all   q quit";
+const KEYS_LIST: &str = "↑↓ choose a conversation   Enter or → continue it on another account   ← or Esc back";
+const KEYS_TARGET: &str = "↑↓ choose the account to continue on   Enter open it there   ← or Esc back";
+const KEYS: &str = "↑↓ choose   → this account's conversations   a add account   b browser   l sign in   s session (new window)   h session here   b browser   l sign in   s session (new window)   h session here\n\
+                    c continue newest   u use first   n note   r check one   R check all   q quit";
 
 #[derive(Clone, Copy)]
 enum Ask {
@@ -30,7 +32,23 @@ fn ended(name: &str, used: Option<String>) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Accounts,
+    List,
+    Target,
+}
+
+fn shift(table: &mut TableState, len: usize, by: isize) {
+    let now = table.selected().unwrap_or(0) as isize;
+    table.select(Some((now + by).rem_euclid(len.max(1) as isize) as usize));
+}
+
 struct App {
+    view: View,
+    convs: Vec<core::Conversation>,
+    conv_table: TableState,
+    chosen: Option<core::Conversation>,
     state: core::State,
     names: Vec<String>,
     table: TableState,
@@ -47,6 +65,10 @@ impl App {
         let (report, done) = channel();
         let folder = std::env::current_dir().map_or_else(|_| ".".into(), |d| d.display().to_string());
         let mut app = App {
+            view: View::Accounts,
+            convs: Vec::new(),
+            conv_table: TableState::default().with_selected(0),
+            chosen: None,
             state: core::State::default(),
             names: Vec::new(),
             table: TableState::default().with_selected(0),
@@ -97,6 +119,21 @@ impl App {
     fn draw(&mut self, frame: &mut Frame) {
         let [top, bottom, keys] =
             Layout::vertical([Constraint::Min(5), Constraint::Length(4), Constraint::Length(4)]).areas(frame.area());
+        if self.view == View::List {
+            let rows = self.convs.iter().map(|c| {
+                Row::new([c.id[..8].to_string(), c.modified.clone(), c.size.clone(), c.title.clone()])
+            });
+            let widths = [Constraint::Length(9), Constraint::Length(17), Constraint::Length(10), Constraint::Min(10)];
+            let table = Table::new(rows, widths)
+                .header(Row::new(["ID", "Modified", "Size", "Title"]).style(Style::new().add_modifier(Modifier::BOLD)))
+                .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
+                .block(Block::bordered().title(format!(" Conversations ({}), shared by all accounts ", self.convs.len())));
+            frame.render_stateful_widget(table, top, &mut self.conv_table);
+            let text = if self.convs.is_empty() { "No saved conversations.".to_string() } else { self.message.clone() };
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(Block::bordered()), bottom);
+            frame.render_widget(Paragraph::new(KEYS_LIST).wrap(Wrap { trim: true }).block(Block::bordered()), keys);
+            return;
+        }
         let rows = self.names.iter().map(|name| {
             let info = self.state.accounts.get(name).cloned().unwrap_or_default();
             let star = if self.state.preferred.as_ref() == Some(name) { "★" } else { " " };
@@ -127,7 +164,10 @@ impl App {
         let table = Table::new(rows, widths)
             .header(Row::new(["  Account", "Note", "Status", "Left", "Resets (UTC)", "In use"]).style(Style::new().add_modifier(Modifier::BOLD)))
             .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-            .block(Block::bordered().title(" agya — Antigravity accounts "));
+            .block(Block::bordered().title(match (&self.view, &self.chosen) {
+                (View::Target, Some(c)) => format!(" Continue \"{}\" on which account? ", c.title),
+                _ => " agya — Antigravity accounts ".to_string(),
+            }));
         frame.render_stateful_widget(table, top, &mut self.table);
 
         let text = match &self.input {
@@ -143,7 +183,32 @@ impl App {
             None => self.message.clone(),
         };
         frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(Block::bordered()), bottom);
-        frame.render_widget(Paragraph::new(KEYS).wrap(Wrap { trim: true }).block(Block::bordered()), keys);
+        let hint = if self.view == View::Target { KEYS_TARGET } else { KEYS };
+        frame.render_widget(Paragraph::new(hint).wrap(Wrap { trim: true }).block(Block::bordered()), keys);
+    }
+
+    fn open_conversations(&mut self) -> Res<()> {
+        let name = self.selected()?;
+        self.convs = core::conversation_list(&name)?;
+        if self.convs.is_empty() {
+            return Err(format!("{name} shows no conversations (is it signed in? press R to check)"));
+        }
+        self.conv_table.select(Some(0));
+        self.message = "Choose a conversation, then press Enter.".into();
+        self.view = View::List;
+        Ok(())
+    }
+
+    fn continue_chosen(&mut self, terminal: &mut DefaultTerminal) -> Res<()> {
+        let name = self.selected()?;
+        let chosen = self.chosen.clone().ok_or("no conversation chosen")?;
+        let args = ["--conversation".to_string(), chosen.id.clone()];
+        let dir = PathBuf::from(&self.folder);
+        self.view = View::Accounts;
+        let (_, used) = Self::outside(terminal, || core::session(&name, &dir, &args))?;
+        self.message = ended(&name, used);
+        self.refresh(vec![name]);
+        Ok(())
     }
 
     /// Leave the screen, run something that needs the whole terminal, come back.
@@ -210,6 +275,35 @@ impl App {
             }
             return Ok(true);
         }
+        match self.view {
+            View::List => {
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => shift(&mut self.conv_table, self.convs.len(), -1),
+                    KeyCode::Down | KeyCode::Char('j') => shift(&mut self.conv_table, self.convs.len(), 1),
+                    KeyCode::Enter | KeyCode::Right => {
+                        self.chosen = self.conv_table.selected().and_then(|i| self.convs.get(i)).cloned();
+                        if self.chosen.is_some() {
+                            self.view = View::Target;
+                            self.message = "Choose the account to continue on, then press Enter.".into();
+                        }
+                    }
+                    KeyCode::Left | KeyCode::Esc | KeyCode::Char('q') => self.view = View::Accounts,
+                    _ => {}
+                }
+                return Ok(true);
+            }
+            View::Target => {
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => shift(&mut self.table, self.names.len(), -1),
+                    KeyCode::Down | KeyCode::Char('j') => shift(&mut self.table, self.names.len(), 1),
+                    KeyCode::Enter => self.continue_chosen(terminal)?,
+                    KeyCode::Left | KeyCode::Esc | KeyCode::Char('q') => self.view = View::List,
+                    _ => {}
+                }
+                return Ok(true);
+            }
+            View::Accounts => {}
+        }
         let step = |app: &mut App, by: isize| {
             let count = app.names.len().max(1) as isize;
             let now = app.table.selected().unwrap_or(0) as isize;
@@ -217,6 +311,7 @@ impl App {
         };
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Ok(false),
+            KeyCode::Right => self.open_conversations()?,
             KeyCode::Down | KeyCode::Char('j') => step(self, 1),
             KeyCode::Up | KeyCode::Char('k') => step(self, -1),
             KeyCode::Char('a') => {
