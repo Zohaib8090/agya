@@ -463,3 +463,19 @@ fn shared_conversations_survive_export_and_import() {
     assert_eq!(fs::read_to_string(restored.join("conversations/talk")).unwrap(), "hello");
     assert_eq!(fs::read_to_string(restored.join("antigravity-oauth-token")).unwrap(), "test value b");
 }
+
+#[test]
+fn continue_a_conversation_on_another_account() {
+    let s = Setup::new("continue");
+    s.account("a", Some("0.5"), None);
+    s.account("b", Some("0.5"), None);
+    let id = "00000000-1111-2222-3333-444444444444";
+    assert_eq!(s.code(&["session", "b", "--dir", s.0.to_str().unwrap(), "--conversation", id]), 0);
+    let args = fs::read_to_string(s.home("b").join("args")).unwrap();
+    assert_eq!(args.trim(), format!("--conversation {id}"));
+    assert_eq!(s.code(&["session", "b", "--conversation", "x; rm -rf /"]), 2, "only a plain ID is accepted");
+    assert_eq!(s.code(&["session", "b", "--conversation", "--"]), 2);
+    // The list command goes through agy for that account.
+    assert_eq!(s.code(&["conversations", "b"]), 0);
+    assert_eq!(s.code(&["conversations", "zz"]), 2);
+}

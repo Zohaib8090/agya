@@ -451,6 +451,24 @@ pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+pub fn valid_conversation_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// Print the saved conversations (they are shared, so any account shows them all).
+pub fn list_conversations(name: Option<&str>) -> Res<i32> {
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => with_state(|s| s.preferred.clone().or_else(|| s.accounts.keys().next().cloned()))?
+            .ok_or("no account yet")?,
+    };
+    require(&name)?;
+    let mut command = Command::new(agy_bin()?);
+    command.args(["conversations", "list"]).current_dir(account_dir(&name)?);
+    account_env(&mut command, &name)?;
+    Ok(command.status().map_err(text)?.code().unwrap_or(1))
+}
+
 /// Open a session in a new terminal window or tmux window.
 pub fn session_window(name: &str, dir: &Path, args: &[String]) -> Res<()> {
     require(name)?;

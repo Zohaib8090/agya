@@ -13,13 +13,14 @@ use std::thread;
 use std::time::Duration;
 
 const KEYS: &str = "↑↓ choose   a add account   b browser   l sign in   s session (new window)   h session here\n\
-                    u use first   n note   r check one   R check all   q quit";
+                    c continue a conversation   u use first   n note   r check one   R check all   q quit";
 
 #[derive(Clone, Copy)]
 enum Ask {
     Note,
     Window,
     Here,
+    Continue,
 }
 
 struct App {
@@ -127,6 +128,7 @@ impl App {
                 let label = match ask {
                     Ask::Note => "Note for this account",
                     Ask::Window | Ask::Here => "Project folder",
+                    Ask::Continue => "Conversation ID to continue (list them with: agya conversations)",
                 };
                 format!("{label} (Enter = OK, Esc = cancel):\n{value}█")
             }
@@ -157,6 +159,16 @@ impl App {
                 core::session_window(&name, &PathBuf::from(&value), &[])?;
                 self.folder = value;
                 self.message = format!("Opening a session for {name} in a new window.");
+            }
+            Ask::Continue => {
+                if !core::valid_conversation_id(value.trim()) {
+                    return Err("That is not a conversation ID; list them with: agya conversations".into());
+                }
+                let args = ["--conversation".to_string(), value.trim().to_string()];
+                let dir = PathBuf::from(&self.folder);
+                Self::outside(terminal, || core::session(&name, &dir, &args))?;
+                self.message = format!("Session for {name} ended.");
+                self.refresh(vec![name]);
             }
             Ask::Here => {
                 let dir = PathBuf::from(&value);
@@ -224,6 +236,10 @@ impl App {
             KeyCode::Char('h') => {
                 self.selected()?;
                 self.input = Some((Ask::Here, self.folder.clone()));
+            }
+            KeyCode::Char('c') => {
+                self.selected()?;
+                self.input = Some((Ask::Continue, String::new()));
             }
             KeyCode::Char('n') => {
                 let name = self.selected()?;

@@ -16,6 +16,9 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
                             in plan mode unless --mode says otherwise
   agya use NAME             make tasks use this account first
   agya note NAME TEXT       remember which account this is
+  agya conversations [NAME] list saved conversations (shared by all accounts)
+  agya session NAME --conversation ID
+                            continue that conversation on this account
   agya share                share conversations between all accounts (automatic
                             for new work; run once for accounts you already use)
   agya terminal             show which terminal new windows use
@@ -53,7 +56,7 @@ fn command(args: &[String]) -> core::Res<i32> {
         Some("session") => {
             let name = name()?;
             let split = rest.iter().position(|a| a == "--").unwrap_or(rest.len());
-            let (mut dir, mut window, mut task, mut mode) = (None, false, None, None);
+            let (mut dir, mut window, mut task, mut mode, mut conversation) = (None, false, None, None, None);
             let mut options = rest[1..split.max(1)].iter();
             while let Some(option) = options.next() {
                 let mut value = || options.next().cloned().ok_or(format!("{option} needs a value"));
@@ -62,6 +65,7 @@ fn command(args: &[String]) -> core::Res<i32> {
                     "--dir" => dir = Some(PathBuf::from(value()?)),
                     "--task" => task = Some(value()?),
                     "--mode" => mode = Some(value()?),
+                    "--conversation" => conversation = Some(value()?),
                     other => return Err(format!("unknown option: {other}")),
                 }
             }
@@ -71,6 +75,12 @@ fn command(args: &[String]) -> core::Res<i32> {
             };
             let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
             let mut agy: Vec<String> = rest.get(split + 1..).unwrap_or_default().to_vec();
+            if let Some(id) = conversation {
+                if !core::valid_conversation_id(&id) {
+                    return Err("a conversation ID has only letters a-f, digits and dashes; see: agya conversations".into());
+                }
+                agy.extend(["--conversation".into(), id]);
+            }
             if let Some(task) = task {
                 agy.extend(["--mode".into(), mode.take().unwrap_or_else(|| "plan".into()), "-i".into(), task]);
             }
@@ -102,6 +112,7 @@ fn command(args: &[String]) -> core::Res<i32> {
             let rest = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
             return core::run(rest, only);
         }
+        Some("conversations") => return core::list_conversations(rest.first().map(String::as_str)),
         Some("share") => {
             let mut failed = 0;
             for name in core::with_state(|s| s.accounts.keys().cloned().collect::<Vec<_>>())? {
