@@ -6,6 +6,7 @@ version = 4
 name = "agya"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

@@ -42,7 +42,7 @@ pub struct Info {
     pub label: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct State {
     #[serde(default)]
     pub accounts: BTreeMap<String, Info>,
@@ -449,9 +449,16 @@ pub fn session(name: &str, dir: &Path, args: &[String]) -> Res<(i32, Option<Stri
     // Shared: more sessions may join, but `run` leaves this account alone.
     let _ = mark.try_lock_shared();
     let started = SystemTime::now().duration_since(UNIX_EPOCH).map_err(text)?.as_secs().saturating_sub(1);
-    let status = interactive(name, dir)?.args(args).status().map_err(text)?;
+    let mut command = interactive(name, dir)?;
+    command.args(args);
+    // Held by agya, so `agya web` can show it too; AGYA_PLAIN=1 hands the terminal straight to AGY.
+    let code = if env::var_os("AGYA_PLAIN").is_some_and(|v| !v.is_empty()) {
+        command.status().map_err(text)?.code().unwrap_or(1)
+    } else {
+        crate::host::run(command, name, dir)?
+    };
     let used = recent_conversations().into_iter().find(|(_, changed)| *changed >= started).map(|(id, _)| id);
-    Ok((status.code().unwrap_or(1), used))
+    Ok((code, used))
 }
 
 /// Saved conversations, newest first: (ID, last change as Unix seconds).

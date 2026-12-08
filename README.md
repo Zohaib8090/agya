@@ -63,6 +63,36 @@ agya session acc01 --window --dir /path/to/project --task "Review this project"
 
 Exit codes: 3 means no account is available, 4 means AGY was denied an action or answered nothing. `agya help` lists the other commands.
 
+## Web page and phone app
+
+Every session agya starts (keys `h` and `s`, `agya session`) runs through agya, so the same live session can also be shown in a browser. Your terminal works as before, and you can type from either place.
+
+```bash
+agya web
+```
+
+Open the link it prints. The page shows:
+- each running session live, in a clean theme, with buttons for Esc, Tab, the arrow keys, Ctrl+C and Enter, and a message box (Enter sends, Shift+Enter adds a new line);
+- every account with its quota (from the last check);
+- the saved conversations, with **Continue** on any account (this opens a new terminal window on your computer, which then appears on the page).
+
+The page starts no hidden sessions. Chrome and Edge offer to **install** it as an app (Install button, or the install icon in the address bar).
+
+**Security.** Whoever can use the page can type into AGY, and AGY can run commands. So:
+- It listens only on this computer (`127.0.0.1:8765`) unless you pass `--listen`.
+- Every request needs the secret token in the printed link. After the first visit it is kept as a cookie that scripts cannot read. `agya web --new-token` makes a new one and old links stop working.
+- Keep the link private.
+
+**Phone.** A phone can install the page only over https. With [Tailscale](https://tailscale.com) on both devices, keep `agya web` running and run:
+
+```bash
+tailscale serve --bg 8765
+```
+
+Then open `https://YOUR-COMPUTER.YOUR-TAILNET.ts.net/?t=TOKEN` on the phone (the same token as in the printed link). Not tried yet.
+
+Other options: `--port N`, `--dir FOLDER` (where **Continue** opens new sessions; default is the folder you ran `agya web` in). Set `AGYA_PLAIN=1` to run sessions directly in the terminal without agya in between; they then do not show on the page.
+
 ## Move to a new or reset computer
 
 Close all sessions, then save every AGY sign-in, with settings and conversations, to one file protected by a passphrase (`gpg`, AES-256). You type the passphrase into gpg; agya never sees it.
@@ -119,9 +149,9 @@ Linux only; Windows and macOS are not supported.
 
 ## Status
 
-Early. Twenty-six tests run against a fake `agy`; export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
+Early. Twenty-eight tests run against a fake `agy` (including the web page: token, live screen, typing from the page); export and import were also tried with real `gpg` on test data. Tried with real AGY 1.5.25: several accounts signed in side by side, read-only `run`s, and new session windows in Konsole.
 
-Not yet tested: switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
+Not yet tested: the web page with real AGY, phone access through Tailscale, switching when a real quota runs out, new session windows in tmux, how long sign-ins last, installing in a virtual machine.
 
 ## Tests
 
@@ -132,3 +162,5 @@ cargo test
 ## Licence
 
 [GPL-3.0-only](LICENSE). Copyright (C) 2026 Zohaib Baig. No warranty.
+
+The web page includes [xterm.js](https://xtermjs.org) 5.5.0, MIT licence (`web/vendor/XTERM-LICENSE`).

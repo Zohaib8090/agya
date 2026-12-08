@@ -530,3 +530,140 @@ fn screen_lists_conversations_and_continues_one_on_another_account() {
     assert_eq!(args.trim(), "--conversation 22222222-2222-2222-2222-222222222222");
     assert!(!s.home("a").join("args").exists());
 }
+
+fn unbase64(text: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let mut out = Vec::new();
+    for chunk in text.trim().as_bytes().chunks(4) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &c)| if c == b'=' { n } else { n | (u32::from(value(c)) << (18 - 6 * i)) });
+        let keep = chunk.iter().filter(|&&c| c != b'=').count() - 1;
+        out.extend_from_slice(&n.to_be_bytes()[1..1 + keep]);
+    }
+    out
+}
+
+fn http(port: u16, request: &str, body: &[u8]) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.write_all(format!("{request}\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).unwrap();
+    stream.write_all(body).unwrap();
+    let mut out = Vec::new();
+    stream.read_to_end(&mut out).unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Stops a helper process even when the test fails.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Read a live stream until the decoded screen output contains `want`.
+fn screen_until(reader: &mut impl std::io::BufRead, seen: &mut String, want: &str) -> bool {
+    let mut line = String::new();
+    while !seen.contains(want) {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return false;
+        }
+        if let Some(data) = line.strip_prefix("data: ") {
+            if data.trim() == "ended" {
+                seen.push_str("[ended]");
+            } else if !data.trim().chars().all(|c| c.is_ascii_digit() || c == ' ') {
+                seen.push_str(&String::from_utf8_lossy(&unbase64(data)));
+            }
+        }
+    }
+    true
+}
+
+#[test]
+fn web_page_shows_and_types_into_a_live_session() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let s = Setup::new("web");
+    s.account("a", Some("0.5"), None);
+    script(&s.0.join("agy"), "#!/bin/sh\necho \"hello from agy\"\nread line\necho \"got $line\"\n[ -t 0 ] && echo \"in a terminal\"\n");
+    let start = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agya"))
+            .args(args)
+            .env("AGY_BIN", s.0.join("agy"))
+            .env("AGY_ACCOUNTS_DIR", s.0.join("data"))
+            .env("AGYA_TERMINAL", s.0.join("terminal"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut session = Running(start(&["session", "a", "--dir", s.0.to_str().unwrap()]));
+    let live = s.0.join("data/live");
+    let found = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        fs::read_dir(&live).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "json"))
+    });
+    let about = found.expect("the session must be listed");
+    let id = about.file_stem().unwrap().to_string_lossy().into_owned();
+    assert!(id.starts_with("a-"), "{id}");
+    assert_eq!(fs::metadata(&live).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(about.with_extension("sock")).unwrap().permissions().mode() & 0o777, 0o600);
+
+    let mut web = Running(start(&["web", "--port", "0"]));
+    let mut printed = BufReader::new(web.0.stdout.take().unwrap());
+    let mut link = String::new();
+    while !link.contains("/?t=") {
+        link.clear();
+        assert!(printed.read_line(&mut link).unwrap() > 0, "agya web must print its link");
+    }
+    let link = link.trim().strip_prefix("http://127.0.0.1:").unwrap().to_string();
+    let (port, token) = link.split_once("/?t=").unwrap();
+    let port: u16 = port.parse().unwrap();
+    assert_eq!(token.len(), 64);
+    assert_eq!(fs::metadata(s.0.join("data/web-token")).unwrap().permissions().mode() & 0o777, 0o600);
+    let cookie = format!("Cookie: agya={token}");
+
+    // Without the token: the page's files only, nothing live.
+    assert!(http(port, "GET /api/state HTTP/1.1", b"").starts_with("HTTP/1.1 401"));
+    assert!(http(port, &format!("GET /api/state HTTP/1.1\r\nCookie: agya={}", "0".repeat(64)), b"").starts_with("HTTP/1.1 401"));
+    assert!(!http(port, "GET /?t=wrong HTTP/1.1", b"").contains("Set-Cookie"));
+    for file in ["/", "/manifest.webmanifest", "/sw.js", "/xterm.js", "/icon-512.png"] {
+        assert!(http(port, &format!("GET {file} HTTP/1.1"), b"").starts_with("HTTP/1.1 200"), "{file}");
+    }
+    let opened = http(port, &format!("GET /?t={token} HTTP/1.1"), b"");
+    assert!(opened.starts_with("HTTP/1.1 303") && opened.contains("HttpOnly; SameSite=Strict"), "{opened}");
+
+    let state = http(port, &format!("GET /api/state HTTP/1.1\r\n{cookie}"), b"");
+    assert!(state.contains(&format!("\"id\":\"{id}\"")) && state.contains("\"account\":\"a\""), "{state}");
+    assert!(http(port, &format!("POST /api/input?id={id} HTTP/1.1\r\n{cookie}"), b"x").starts_with("HTTP/1.1 403"));
+    assert!(http(port, &format!("GET /api/stream?id=../x HTTP/1.1\r\n{cookie}"), b"").starts_with("HTTP/1.1 404"));
+
+    // Watch the session, type into it from the page, and see it end.
+    let mut watch = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    watch.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(watch, "GET /api/stream?id={id} HTTP/1.1\r\n{cookie}\r\n\r\n").unwrap();
+    let mut reader = BufReader::new(watch);
+    let mut seen = String::new();
+    assert!(screen_until(&mut reader, &mut seen, "hello from agy"), "{seen}");
+    let typed = http(port, &format!("POST /api/input?id={id} HTTP/1.1\r\n{cookie}\r\nX-Agya: 1"), b"web words\r");
+    assert!(typed.starts_with("HTTP/1.1 200"), "{typed}");
+    assert!(screen_until(&mut reader, &mut seen, "got web words"), "{seen}");
+    assert!(screen_until(&mut reader, &mut seen, "in a terminal"), "AGY must get a real terminal: {seen}");
+    assert!(screen_until(&mut reader, &mut seen, "[ended]"), "{seen}");
+
+    let mut shown = String::new();
+    std::io::Read::read_to_string(&mut session.0.stdout.take().unwrap(), &mut shown).unwrap();
+    assert!(session.0.wait().unwrap().success());
+    assert!(shown.contains("got web words"), "the terminal shows it too: {shown}");
+    assert!(fs::read_dir(&live).unwrap().next().is_none(), "nothing left behind");
+    let state = http(port, &format!("GET /api/state HTTP/1.1\r\n{cookie}"), b"");
+    assert!(state.contains("\"sessions\":[]"), "{state}");
+}
