@@ -1,6 +1,8 @@
 // Keeps the page's own files so the app opens quickly; live data always comes from agya.
-const CACHE = "agya-v1";
-const SHELL = ["/", "/app.js", "/style.css", "/xterm.js", "/xterm.css", "/icon.svg", "/manifest.webmanifest"];
+const CACHE = "agya-v2";
+const SHELL = ["/", "/app.js", "/style.css", "/xterm.js", "/xterm.css", "/icon.svg", "/manifest.webmanifest",
+  "/fonts/plex-sans-400.woff2", "/fonts/plex-sans-500.woff2", "/fonts/plex-sans-600.woff2",
+  "/fonts/plex-mono-400.woff2", "/fonts/plex-mono-500.woff2"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

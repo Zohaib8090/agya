@@ -3,92 +3,129 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="theme-color" content="#0b0e14">
+<meta name="theme-color" content="#0f0f11">
 <meta name="color-scheme" content="dark">
-<title>agya</title>
+<title>agya console</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="preload" href="/fonts/plex-sans-500.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/plex-mono-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/xterm.css">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="locked" class="locked" hidden>
-  <div class="card">
-    <img src="/icon.svg" alt="" width="64" height="64">
-    <h1>Open your agya link</h1>
-    <p>Run <code>agya web</code> in a terminal and open the link it prints. The link holds a secret, so this page knows it is you.</p>
+  <div class="locked-card">
+    <svg class="mark big" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M9 11l6 5-6 5M17 21h6"/></svg>
+    <h1>This console needs your link</h1>
+    <p>Run <code>agya web</code> in a terminal and open the link it prints. The link holds a secret token, so only you can type into your sessions.</p>
   </div>
 </div>
 
-<div id="app" class="app">
-  <aside id="side" class="side">
+<div id="app" class="shell">
+  <header class="top">
+    <button id="menu" class="icon-btn only-phone" aria-label="Show sessions and accounts">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg>
+    </button>
     <div class="brand">
-      <img src="/icon.svg" alt="" width="28" height="28">
-      <span>agya</span>
-      <span id="link" class="dot" title="Connection"></span>
-      <button id="install" class="ghost small" hidden>Install</button>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M9 11l6 5-6 5M17 21h6"/></svg>
+      <span class="word">agya</span>
+      <span class="sub">Antigravity console</span>
+    </div>
+    <dl class="stats" aria-label="Summary">
+      <div><dt>Live</dt><dd id="statLive">0</dd></div>
+      <div><dt>Ready</dt><dd><span id="statReady">0</span><span class="of">/<span id="statAll">0</span></span></dd></div>
+      <div class="hide-phone"><dt>Most quota</dt><dd id="statBest">–</dd></div>
+    </dl>
+    <div class="top-end">
+      <span id="link" class="conn" data-state="wait"><i></i><span>Connecting</span></span>
+      <button id="install" class="btn quiet" hidden>Install app</button>
+    </div>
+  </header>
+
+  <aside id="rail" class="rail">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tabSessions" class="tab" aria-selected="true" data-panel="panelSessions">Sessions <span id="countSessions" class="count">0</span></button>
+      <button role="tab" id="tabAccounts" class="tab" aria-selected="false" data-panel="panelAccounts">Accounts <span id="countAccounts" class="count">0</span></button>
+      <button role="tab" id="tabHistory" class="tab" aria-selected="false" data-panel="panelHistory">History</button>
     </div>
 
-    <section>
-      <h2>Live sessions</h2>
-      <div id="sessions" class="list"></div>
+    <section id="panelSessions" class="panel" role="tabpanel">
+      <div id="sessions" class="rows"></div>
+      <p class="hint">Sessions you start with <code>agya</code> (keys <kbd>h</kbd>, <kbd>s</kbd>) or <code>agya session</code> appear here while they run.</p>
     </section>
 
-    <section>
-      <h2>Accounts</h2>
-      <div id="accounts" class="list"></div>
+    <section id="panelAccounts" class="panel" role="tabpanel" hidden>
+      <div id="accounts" class="rows"></div>
+      <p class="hint">Quota is from the last check. Refresh it with <code>agya status</code>.</p>
     </section>
 
-    <section>
-      <h2 class="row">Conversations <button id="loadConvs" class="ghost small">Load</button></h2>
-      <div id="convs" class="list"></div>
+    <section id="panelHistory" class="panel" role="tabpanel" hidden>
+      <label class="search" for="filter">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13 13l4 4"/></svg>
+        <input id="filter" type="search" placeholder="Search conversations" autocomplete="off">
+      </label>
+      <div id="convs" class="rows"></div>
     </section>
   </aside>
   <div id="scrim" class="scrim"></div>
 
-  <main class="main">
-    <header class="bar">
-      <button id="menu" class="ghost icon" aria-label="Sessions">&#9776;</button>
-      <div class="title">
-        <span id="tAccount" class="chip">No session</span>
-        <span id="tDir" class="muted"></span>
-      </div>
-      <span id="tState" class="badge"></span>
-    </header>
-
-    <div id="stage" class="stage">
-      <div id="termWrap" class="term-wrap"><div id="term"></div></div>
-      <div id="empty" class="empty">
-        <h1>No live session yet</h1>
-        <p>Start one in your terminal with <code>agya</code> (key <b>h</b> or <b>s</b>) or <code>agya session acc01</code>. It shows up here by itself, and you can type from either place.</p>
-        <div class="row gap">
-          <select id="newAccount" aria-label="Account"></select>
-          <button id="openNew">Open a new window</button>
+  <main class="deck">
+    <div class="window">
+      <div class="window-head">
+        <span id="wBadge" class="badge">–</span>
+        <div class="window-title">
+          <strong id="wAccount">No session open</strong>
+          <span id="wDir" class="path"></span>
         </div>
+        <span id="wUptime" class="uptime"></span>
+        <span id="wState" class="pill" data-state="idle">Idle</span>
       </div>
-      <div id="ended" class="ended" hidden>Session ended</div>
-    </div>
 
-    <footer id="controls" class="controls">
-      <div class="keys">
-        <button data-key="esc">Esc</button>
-        <button data-key="tab">Tab</button>
-        <button data-key="up">&#8593;</button>
-        <button data-key="down">&#8595;</button>
-        <button data-key="left">&#8592;</button>
-        <button data-key="right">&#8594;</button>
-        <button data-key="ctrlc">Ctrl+C</button>
-        <button data-key="enter">Enter</button>
+      <div id="stage" class="stage">
+        <div id="termWrap" class="screen"><div id="term"></div></div>
+        <div id="empty" class="empty">
+          <h2>No session running</h2>
+          <ol class="steps">
+            <li><span>1</span>Run <code>agya</code> in your terminal and press <kbd>h</kbd> on an account.</li>
+            <li><span>2</span>It shows up here within a few seconds, live.</li>
+            <li><span>3</span>Type here or in the terminal. Both stay in step.</li>
+          </ol>
+          <div class="start">
+            <label for="newAccount">Or open one in a new terminal window</label>
+            <div class="start-row">
+              <select id="newAccount"></select>
+              <button id="openNew" class="btn">Open session</button>
+            </div>
+          </div>
+        </div>
+        <div id="ended" class="ended" hidden>This session has ended</div>
       </div>
-      <form id="say" class="say">
-        <textarea id="text" rows="1" placeholder="Message AGY…" autocomplete="off"></textarea>
-        <button type="submit" class="send" aria-label="Send">&#10148;</button>
-      </form>
-    </footer>
+
+      <footer class="composer">
+        <div class="keys" aria-label="Keys">
+          <button data-key="esc">Esc</button>
+          <button data-key="tab">Tab</button>
+          <button data-key="up" aria-label="Up">↑</button>
+          <button data-key="down" aria-label="Down">↓</button>
+          <button data-key="left" aria-label="Left">←</button>
+          <button data-key="right" aria-label="Right">→</button>
+          <button data-key="ctrlc">Ctrl C</button>
+          <button data-key="enter">Enter</button>
+        </div>
+        <form id="say" class="say">
+          <label for="text" class="sr">Message</label>
+          <textarea id="text" rows="1" placeholder="Message this session" autocomplete="off"></textarea>
+          <button type="submit" class="send" aria-label="Send">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 5l5 5-5 5"/></svg>
+          </button>
+        </form>
+      </footer>
+    </div>
   </main>
 </div>
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 <script src="/xterm.js"></script>
 <script src="/app.js"></script>
 </body>

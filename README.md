@@ -71,7 +71,7 @@ Every session agya starts (keys `h` and `s`, `agya session`) runs through agya, 
 agya web
 ```
 
-Open the link it prints. The page shows:
+Open the link it prints. The page has a summary bar (live sessions, ready accounts, most quota left) and three tabs:
 - each running session live, in a clean theme, with buttons for Esc, Tab, the arrow keys, Ctrl+C and Enter, and a message box (Enter sends, Shift+Enter adds a new line);
 - every account with its quota (from the last check);
 - the saved conversations, with **Continue** on any account (this opens a new terminal window on your computer, which then appears on the page).

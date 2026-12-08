@@ -22,7 +22,7 @@ use std::time::Duration;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_BODY: usize = 64 * 1024;
 
-const FILES: [(&str, &str, &[u8]); 10] = [
+const FILES: [(&str, &str, &[u8]); 15] = [
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
     ("/style.css", "text/css; charset=utf-8", include_bytes!("../web/style.css")),
@@ -33,6 +33,11 @@ const FILES: [(&str, &str, &[u8]); 10] = [
     ("/icon-512.png", "image/png", include_bytes!("../web/icon-512.png")),
     ("/xterm.js", "text/javascript; charset=utf-8", include_bytes!("../web/vendor/xterm.js")),
     ("/xterm.css", "text/css; charset=utf-8", include_bytes!("../web/vendor/xterm.css")),
+    ("/fonts/plex-sans-400.woff2", "font/woff2", include_bytes!("../web/vendor/plex-sans-400.woff2")),
+    ("/fonts/plex-sans-500.woff2", "font/woff2", include_bytes!("../web/vendor/plex-sans-500.woff2")),
+    ("/fonts/plex-sans-600.woff2", "font/woff2", include_bytes!("../web/vendor/plex-sans-600.woff2")),
+    ("/fonts/plex-mono-400.woff2", "font/woff2", include_bytes!("../web/vendor/plex-mono-400.woff2")),
+    ("/fonts/plex-mono-500.woff2", "font/woff2", include_bytes!("../web/vendor/plex-mono-500.woff2")),
 ];
 
 fn token_file() -> PathBuf {
