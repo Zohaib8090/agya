@@ -29,7 +29,7 @@ const HELP: &str = "agya: several Google accounts for Antigravity (agy)
   agya status [--cached]    quota for every account
   agya run [--account NAME] -- ARGS
                             headless agy task on an idle account with quota
-  agya web [--port N] [--listen IP] [--dir FOLDER] [--new-token]
+  agya web [--port N] [--listen IP|tailscale] [--dir FOLDER] [--new-token]
                             web page (installable app) showing the running
                             sessions live; type into them from there too
   agya export FILE          save all AGY sign-ins to a passphrase-protected file
@@ -158,13 +158,20 @@ fn command(args: &[String]) -> core::Res<i32> {
             Some(_) => return Err("use: agya terminal, agya terminal set \"CMD\", or agya terminal reset".into()),
         },
         Some("web") => {
-            let (mut address, mut port, mut dir, mut new) = (std::net::IpAddr::from([127, 0, 0, 1]), 8765u16, None, false);
+            let (mut addresses, mut port, mut dir, mut new) = (Vec::new(), 8765u16, None, false);
             let mut options = rest.iter();
             while let Some(option) = options.next() {
                 let mut value = || options.next().cloned().ok_or(format!("{option} needs a value"));
                 match option.as_str() {
                     "--port" => port = value()?.parse().map_err(|_| "--port needs a number")?,
-                    "--listen" => address = value()?.parse().map_err(|_| "--listen needs an IP address, e.g. 127.0.0.1")?,
+                    "--listen" => {
+                        let value = value()?;
+                        addresses.push(if value == "tailscale" {
+                            core::tailscale_ip()?
+                        } else {
+                            value.parse().map_err(|_| "--listen needs an IP address or 'tailscale'")?
+                        });
+                    }
                     "--dir" => dir = Some(PathBuf::from(value()?)),
                     "--new-token" => new = true,
                     other => return Err(format!("unknown option: {other}")),
@@ -174,7 +181,10 @@ fn command(args: &[String]) -> core::Res<i32> {
                 Some(dir) => dir,
                 None => std::env::current_dir().map_err(|e| e.to_string())?,
             };
-            return web::serve(address, port, std::path::absolute(dir).map_err(|e| e.to_string())?, new);
+            if addresses.is_empty() || !addresses.iter().any(|a| a.is_loopback()) {
+                addresses.insert(0, std::net::IpAddr::from([127, 0, 0, 1]));
+            }
+            return web::serve(&addresses, port, std::path::absolute(dir).map_err(|e| e.to_string())?, new);
         }
         Some("export") => {
             let file = PathBuf::from(rest.first().ok_or("give a file name, for example: agya export agya-backup.gpg")?);

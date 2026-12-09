@@ -6,10 +6,11 @@ const KEYS = {
   esc: "\x1b", tab: "\t", up: "\x1b[A", down: "\x1b[B", right: "\x1b[C", left: "\x1b[D",
   ctrlc: "\x03", enter: "\r",
 };
+const phone = matchMedia("(pointer: coarse)").matches;
 
 let current = null;      // id of the session on screen
 let source = null;       // its EventSource
-let size = { cols: 100, rows: 30 };
+let session = null;      // its size as the computer has it: {cols, rows}
 let sessions = [];
 let accounts = [];
 let convs = null;
@@ -19,10 +20,10 @@ const term = new Terminal({
   cursorBlink: true,
   scrollback: 5000,
   fontFamily: '"Plex Mono", ui-monospace, Menlo, Consolas, monospace',
-  fontSize: 14,
-  lineHeight: 1.15,
+  fontSize: phone ? 12 : 14,
+  lineHeight: 1.2,
   theme: {
-    background: "#0b0b0d", foreground: "#e6e3de", cursor: "#ff8a4c", cursorAccent: "#0b0b0d",
+    background: "#0c0c0e", foreground: "#e6e3de", cursor: "#ff8a4c", cursorAccent: "#0c0c0e",
     selectionBackground: "#3a2a20",
     black: "#1c1c20", red: "#ff6b6b", green: "#5fd39a", yellow: "#f2c94c", blue: "#7fa7ff",
     magenta: "#d59cff", cyan: "#6fd6e0", white: "#e6e3de",
@@ -32,7 +33,6 @@ const term = new Terminal({
 });
 term.open($("term"));
 term.onData((data) => send(data));
-document.fonts.ready.then(() => fit(true));
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -60,29 +60,48 @@ async function api(path, options = {}) {
   return body;
 }
 
+const post = (path, body) => api(path, { method: "POST", headers: { "X-Agya": "1" }, body });
+
+// How many columns and rows fit on this screen.
+function fits() {
+  const cell = term._core?._renderService?.dimensions?.css?.cell;
+  const wrap = $("termWrap");
+  const style = getComputedStyle(wrap);
+  const width = wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 10;
+  const height = wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const cw = cell && cell.width ? cell.width : term.options.fontSize * 0.6;
+  const ch = cell && cell.height ? cell.height : term.options.fontSize * term.options.lineHeight;
+  return { cols: Math.max(20, Math.floor(width / cw)), rows: Math.max(5, Math.floor(height / ch)) };
+}
+
+// The session takes the size of the screen that typed last, like tmux does.
+function claimSize() {
+  if (!current) return Promise.resolve();
+  const want = fits();
+  if (session && session.cols === want.cols && session.rows === want.rows) return Promise.resolve();
+  term.resize(want.cols, want.rows);
+  return post(`/api/resize?id=${encodeURIComponent(current)}&cols=${want.cols}&rows=${want.rows}`).catch(() => {});
+}
+
+let resizeTimer = null;
+new ResizeObserver(() => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (current && document.hasFocus()) claimSize();
+    else if (!current) { const f = fits(); term.resize(f.cols, f.rows); }
+  }, 150);
+}).observe($("termWrap"));
+
 // Keys go out one after another, in order.
 function send(text) {
   if (!current) return;
   const id = current;
   const bytes = new TextEncoder().encode(text);
-  sending = sending.then(() =>
-    api("/api/input?id=" + encodeURIComponent(id), { method: "POST", headers: { "X-Agya": "1" }, body: bytes })
-      .catch((e) => toast("Could not send: " + e.message)));
+  sending = sending
+    .then(claimSize)
+    .then(() => post("/api/input?id=" + encodeURIComponent(id), bytes))
+    .catch((e) => toast("Could not send: " + e.message));
 }
-
-// The session has one size (the terminal's); scale the font so all of it fits.
-function fit(force) {
-  const wrap = $("termWrap");
-  const style = getComputedStyle(wrap);
-  const width = wrap.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  const height = wrap.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-  const byWidth = width / (size.cols * 0.6);
-  const byHeight = height / (size.rows * 1.15 * 1.2);
-  const fontSize = Math.max(8, Math.min(15, Math.floor(Math.min(byWidth, byHeight) * 2) / 2));
-  if (force || term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
-  if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
-}
-new ResizeObserver(() => fit()).observe($("termWrap"));
 
 function decode(base64) {
   const text = atob(base64);
@@ -102,6 +121,11 @@ function folderName(path) {
   return parts.length ? parts[parts.length - 1] : "/";
 }
 
+function shortPath(path) {
+  const home = path.match(/^\/home\/[^/]+/);
+  return home ? "~" + path.slice(home[0].length) : path;
+}
+
 function duration(seconds) {
   seconds = Math.max(0, Math.floor(seconds));
   if (seconds < 60) return seconds + "s";
@@ -119,65 +143,67 @@ function utcTime(text) {
 }
 
 function setState(text, state) {
-  const pill = $("wState");
-  pill.textContent = text;
-  pill.dataset.state = state;
+  $("sState").textContent = text;
+  $("sState").dataset.state = state;
 }
 
 function watch(id) {
   if (source) source.close();
   current = id;
+  session = null;
   term.reset();
   $("ended").hidden = true;
-  showHead();
-  setState("Connecting", "idle");
+  showStatus();
+  setState("connecting", "idle");
   source = new EventSource("/api/stream?id=" + encodeURIComponent(id));
+  let first = true;
   source.addEventListener("s", (e) => {
     const [cols, rows] = e.data.split(" ").map(Number);
-    size = { cols, rows };
-    fit();
+    session = { cols, rows };
+    term.resize(cols, rows);
+    $("sSize").textContent = cols + "×" + rows;
   });
   source.addEventListener("o", (e) => {
-    setState("Live", "live");
+    setState("● live", "live");
     term.write(decode(e.data));
+    if (first) {
+      first = false;
+      claimSize();
+    }
   });
   source.addEventListener("end", () => {
     source.close();
     $("ended").hidden = false;
-    setState("Ended", "warn");
+    setState("ended", "warn");
     refresh();
   });
   source.onerror = () => {
-    if (source.readyState === EventSource.CLOSED) setState("Disconnected", "bad");
+    if (source.readyState === EventSource.CLOSED) setState("disconnected", "bad");
   };
-  showSessions();
-  closeMenu();
-  term.focus();
+  showTabs();
+  closeDrawer();
+  if (!phone) term.focus();
 }
 
-function showHead() {
+function showStatus() {
   const live = sessions.find((s) => s.id === current);
-  $("wBadge").textContent = live ? badge(live.account) : "–";
-  $("wBadge").className = "badge" + (live ? " live" : "");
-  $("wAccount").textContent = live ? live.account : current ? "Session" : "No session open";
-  $("wDir").textContent = live ? live.dir : "";
-  $("wUptime").textContent = live ? duration(Date.now() / 1000 - live.started) : "";
+  $("sAccount").textContent = live ? live.account : "";
+  $("sDir").textContent = live ? shortPath(live.dir) : "";
+  $("sUptime").textContent = live ? "up " + duration(Date.now() / 1000 - live.started) : "";
+  if (!live) $("sSize").textContent = "";
 }
 
-function showSessions() {
-  const list = $("sessions");
-  list.replaceChildren();
-  $("countSessions").textContent = sessions.length;
-  $("statLive").textContent = sessions.length;
-  if (!sessions.length) list.append(el("div", "none", "Nothing running right now."));
+function showTabs() {
+  const tabs = $("tabs");
+  tabs.replaceChildren();
+  if (!sessions.length) tabs.append(el("span", "none", "No live sessions"));
   for (const s of sessions) {
-    const row = el("button", "row" + (s.id === current ? " active" : ""));
-    const name = el("span", "name", s.account);
-    name.append(el("small", "", folderName(s.dir)));
-    row.append(el("span", "badge live", badge(s.account)), name, el("span", "side", duration(Date.now() / 1000 - s.started)));
-    row.append(el("span", "meta", s.dir));
-    row.onclick = () => watch(s.id);
-    list.append(row);
+    const tab = el("button", "tab");
+    tab.setAttribute("aria-selected", String(s.id === current));
+    tab.title = s.dir;
+    tab.append(el("span", "dot"), el("b", "", s.account), el("small", "", folderName(s.dir)));
+    tab.onclick = () => watch(s.id);
+    tabs.append(tab);
   }
   $("empty").hidden = !!current;
 }
@@ -191,13 +217,16 @@ function accountState(a) {
 }
 
 function showAccounts() {
-  const list = $("accounts");
-  list.replaceChildren();
-  $("countAccounts").textContent = accounts.length;
+  const ready = accounts.filter((a) => a.status === "ready").length;
+  $("summary").textContent = `${sessions.length} live · ${ready}/${accounts.length} ready`;
+  $("statLive").textContent = sessions.length;
   $("statAll").textContent = accounts.length;
-  $("statReady").textContent = accounts.filter((a) => a.status === "ready").length;
+  $("statReady").textContent = ready;
   const best = accounts.filter((a) => a.left != null).sort((a, b) => b.left - a.left)[0];
   $("statBest").textContent = best ? best.name + " " + Math.round(best.left * 100) + "%" : "–";
+
+  const list = $("accounts");
+  list.replaceChildren();
   if (!accounts.length) list.append(el("div", "none", "No accounts yet. Add one with agya add."));
   for (const a of accounts) {
     const live = sessions.find((s) => s.account === a.name);
@@ -238,6 +267,10 @@ function showAccounts() {
   if (keep) pick.value = keep;
 }
 
+function bestReady() {
+  return accounts.filter((a) => a.status === "ready" && !a.busy).sort((a, b) => (b.left || 0) - (a.left || 0))[0];
+}
+
 function showConvs() {
   const list = $("convs");
   if (!convs) return;
@@ -252,7 +285,7 @@ function showConvs() {
     const pick = el("select");
     pick.setAttribute("aria-label", "Account to continue on");
     pick.append(...accounts.map((a) => new Option(a.name, a.name)));
-    const ready = accounts.filter((a) => a.status === "ready" && !a.busy).sort((a, b) => (b.left || 0) - (a.left || 0))[0];
+    const ready = bestReady();
     if (ready) pick.value = ready.name;
     const button = el("button", "btn small", "Continue");
     button.onclick = () => openWindow(pick.value, c.id);
@@ -277,16 +310,17 @@ async function refresh() {
   try {
     const state = await api("/api/state");
     $("link").dataset.state = "on";
-    $("link").lastElementChild.textContent = "Connected";
+    $("link").title = "Connected";
     sessions = state.sessions;
     accounts = state.accounts;
-    showSessions();
+    if (current && !sessions.some((s) => s.id === current) && $("ended").hidden) current = null;
+    showTabs();
     showAccounts();
-    showHead();
+    showStatus();
     if (!current && sessions.length) watch(sessions[0].id);
   } catch (e) {
     $("link").dataset.state = "off";
-    $("link").lastElementChild.textContent = "Offline";
+    $("link").title = "Cannot reach agya web";
   }
 }
 
@@ -298,17 +332,24 @@ async function openWindow(account, conversation) {
       headers: { "X-Agya": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ account, conversation: conversation || "" }),
     });
-    toast("Opening " + account + " in a new terminal window. It appears here in a moment.");
+    toast("Opening " + account + " in a new terminal window on the computer. It appears as a tab in a moment.");
+    closeDrawer();
     setTimeout(refresh, 1500);
   } catch (e) {
     toast(e.message);
   }
 }
 
-// Tabs in the rail.
-document.querySelectorAll(".tab").forEach((tab) =>
+// Drawer with accounts and history.
+function openDrawer() { $("app").classList.add("open"); $("menu").setAttribute("aria-expanded", "true"); }
+function closeDrawer() { $("app").classList.remove("open"); $("menu").setAttribute("aria-expanded", "false"); }
+$("menu").onclick = () => ($("app").classList.contains("open") ? closeDrawer() : openDrawer());
+$("close").onclick = closeDrawer;
+$("scrim").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("app").classList.contains("open")) closeDrawer(); });
+document.querySelectorAll(".dtab").forEach((tab) =>
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => {
+    document.querySelectorAll(".dtab").forEach((t) => {
       t.setAttribute("aria-selected", String(t === tab));
       $(t.dataset.panel).hidden = t !== tab;
     });
@@ -316,11 +357,22 @@ document.querySelectorAll(".tab").forEach((tab) =>
   }));
 $("filter").addEventListener("input", showConvs);
 
-// Message box: Enter sends, Shift+Enter makes a new line.
+// Keys and message box: shown by default on phones, a button away elsewhere.
+function showComposer(on) {
+  $("composer").hidden = !on;
+  $("keysToggle").setAttribute("aria-pressed", String(on));
+}
+showComposer((localStorage.getItem("agyaComposer") ?? (phone ? "1" : "0")) === "1");
+$("keysToggle").onclick = () => {
+  const on = $("composer").hidden;
+  showComposer(on);
+  localStorage.setItem("agyaComposer", on ? "1" : "0");
+};
+
 const text = $("text");
 text.addEventListener("input", () => {
   text.style.height = "auto";
-  text.style.height = Math.min(text.scrollHeight, 160) + "px";
+  text.style.height = Math.min(text.scrollHeight, 140) + "px";
 });
 text.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -342,9 +394,6 @@ $("say").addEventListener("submit", (e) => {
 document.querySelectorAll("[data-key]").forEach((b) =>
   b.addEventListener("click", () => send(KEYS[b.dataset.key])));
 
-function closeMenu() { $("app").classList.remove("open"); }
-$("menu").onclick = () => $("app").classList.toggle("open");
-$("scrim").onclick = closeMenu;
 $("openNew").onclick = () => openWindow($("newAccount").value, "");
 
 // Install as an app.
@@ -363,5 +412,6 @@ $("install").onclick = async () => {
 };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
+document.fonts.ready.then(() => { term.options.fontFamily = term.options.fontFamily; });
 refresh();
 setInterval(refresh, 3000);

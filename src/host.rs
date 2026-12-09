@@ -5,7 +5,9 @@
 //! Each live session has a socket `live/ID.sock` (owner only) and a description
 //! `live/ID.json` in the data folder. Messages on the socket are frames: one type byte,
 //! a four-byte big-endian length, then the data. A client first sends one byte, `W` to
-//! watch (it gets `S` size, then `O` output) or `T` to type (it sends `K` key frames).
+//! watch (it gets `S` size, then `O` output) or `T` to type (it sends `K` key frames, or
+//! `Z` with four bytes, columns then rows, to size the session to its screen). The size
+//! follows whoever typed last: typing in the terminal gives it back the terminal's size.
 
 use crate::core::{data_dir, Res};
 use serde::{Deserialize, Serialize};
@@ -177,7 +179,7 @@ fn ready(fd: i32, stop: i32, millis: i32) -> (bool, bool) {
     (fds[0].revents != 0, fds[1].revents != 0)
 }
 
-fn handle_client(mut stream: UnixStream, shared: Arc<Mutex<Shared>>, keys: Arc<Mutex<File>>) {
+fn handle_client(mut stream: UnixStream, shared: Arc<Mutex<Shared>>, keys: Arc<Mutex<File>>, master_fd: i32) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     let mut kind = [0u8; 1];
     if stream.read_exact(&mut kind).is_err() {
@@ -196,6 +198,13 @@ fn handle_client(mut stream: UnixStream, shared: Arc<Mutex<Shared>>, keys: Arc<M
             while let Ok((kind, data)) = read_frame(&mut stream) {
                 if kind == b'K' && keys.lock().unwrap().write_all(&data).is_err() {
                     break;
+                }
+                if kind == b'Z' && data.len() == 4 {
+                    let size = (u16::from_be_bytes([data[0], data[1]]), u16::from_be_bytes([data[2], data[3]]));
+                    if (20..=500).contains(&size.0) && (5..=200).contains(&size.1) && shared.lock().unwrap().size != size {
+                        set_size(master_fd, size);
+                        resize_all(&shared, size);
+                    }
                 }
             }
         }
@@ -299,8 +308,15 @@ pub fn run(mut command: Command, account: &str, dir: &Path) -> Res<i32> {
                     let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
                     if n <= 0 {
                         stdin_open = false;
-                    } else if keys.lock().unwrap().write_all(&buf[..n as usize]).is_err() {
-                        break;
+                    } else {
+                        // Typing here takes the session back to this terminal's size.
+                        if tty && shared.lock().unwrap().size != last {
+                            set_size(master_fd, last);
+                            resize_all(&shared, last);
+                        }
+                        if keys.lock().unwrap().write_all(&buf[..n as usize]).is_err() {
+                            break;
+                        }
                     }
                 }
                 if tty {
@@ -318,7 +334,7 @@ pub fn run(mut command: Command, account: &str, dir: &Path) -> Res<i32> {
 
     // Watchers and typists from `agya web`.
     {
-        let (shared, keys, done) = (shared.clone(), keys.clone(), done.clone());
+        let (shared, keys, done, master_fd) = (shared.clone(), keys.clone(), done.clone(), master.as_raw_fd());
         thread::spawn(move || {
             for stream in listener.incoming() {
                 if done.load(Ordering::SeqCst) {
@@ -326,7 +342,7 @@ pub fn run(mut command: Command, account: &str, dir: &Path) -> Res<i32> {
                 }
                 if let Ok(stream) = stream {
                     let (shared, keys) = (shared.clone(), keys.clone());
-                    thread::spawn(move || handle_client(stream, shared, keys));
+                    thread::spawn(move || handle_client(stream, shared, keys, master_fd));
                 }
             }
         });

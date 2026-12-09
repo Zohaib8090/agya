@@ -846,3 +846,12 @@ mod tests {
         assert!(parse_conversations("Error: please sign in").is_empty());
     }
 }
+
+/// This computer's Tailscale address (IPv4), from `tailscale ip -4`.
+pub fn tailscale_ip() -> Res<std::net::IpAddr> {
+    let out = Command::new("tailscale").args(["ip", "-4"]).output().map_err(|_| "tailscale is not installed".to_string())?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.trim().parse().ok())
+        .ok_or_else(|| "Tailscale has no address yet; is it connected? (tailscale status)".to_string())
+}

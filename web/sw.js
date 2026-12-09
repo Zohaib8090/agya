@@ -1,5 +1,5 @@
 // Keeps the page's own files so the app opens quickly; live data always comes from agya.
-const CACHE = "agya-v2";
+const CACHE = "agya-v3";
 const SHELL = ["/", "/app.js", "/style.css", "/xterm.js", "/xterm.css", "/icon.svg", "/manifest.webmanifest",
   "/fonts/plex-sans-400.woff2", "/fonts/plex-sans-500.woff2", "/fonts/plex-sans-600.woff2",
   "/fonts/plex-mono-400.woff2", "/fonts/plex-mono-500.woff2"];

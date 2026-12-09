@@ -71,10 +71,11 @@ Every session agya starts (keys `h` and `s`, `agya session`) runs through agya, 
 agya web
 ```
 
-Open the link it prints. The page has a summary bar (live sessions, ready accounts, most quota left) and three tabs:
-- each running session live, in a clean theme, with buttons for Esc, Tab, the arrow keys, Ctrl+C and Enter, and a message box (Enter sends, Shift+Enter adds a new line);
-- every account with its quota (from the last check);
-- the saved conversations, with **Continue** on any account (this opens a new terminal window on your computer, which then appears on the page).
+Open the link it prints. The page is a terminal first:
+- each running session is a tab at the top, shown edge to edge with a status line (account, folder, size, uptime);
+- the session takes the size of the screen that typed last, like tmux: type on the page and it fits the page, type in the terminal and it fits the terminal again;
+- the menu button opens a side panel with accounts (quota bars, reset countdown, status) and history (search, **Continue** on any account, which opens a new terminal window on your computer);
+- the keyboard button shows keys (Esc, Tab, arrows, Ctrl+C, Enter) and a message box; phones show them by default.
 
 The page starts no hidden sessions. Chrome and Edge offer to **install** it as an app (Install button, or the install icon in the address bar).
 
@@ -83,7 +84,9 @@ The page starts no hidden sessions. Chrome and Edge offer to **install** it as a
 - Every request needs the secret token in the printed link. After the first visit it is kept as a cookie that scripts cannot read. `agya web --new-token` makes a new one and old links stop working.
 - Keep the link private.
 
-**Phone.** A phone can install the page only over https. With [Tailscale](https://tailscale.com) on both devices, keep `agya web` running and run:
+**Phone, by Tailscale IP.** `agya web --listen tailscale` also listens on this computer's Tailscale address, so `http://100.x.y.z:8765/?t=TOKEN` works from your own devices (other networks, such as your Wi-Fi, still cannot reach it). Chrome only installs pages served over https as apps, so this way it stays a browser tab or a home-screen shortcut.
+
+**Phone, as an installed app.** A phone can install the page only over https. With [Tailscale](https://tailscale.com) on both devices, keep `agya web` running and run:
 
 ```bash
 tailscale serve --bg 8765

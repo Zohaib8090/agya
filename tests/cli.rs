@@ -593,7 +593,7 @@ fn web_page_shows_and_types_into_a_live_session() {
     use std::process::Stdio;
     let s = Setup::new("web");
     s.account("a", Some("0.5"), None);
-    script(&s.0.join("agy"), "#!/bin/sh\necho \"hello from agy\"\nread line\necho \"got $line\"\n[ -t 0 ] && echo \"in a terminal\"\n");
+    script(&s.0.join("agy"), "#!/bin/sh\necho \"hello from agy\"\nread line\necho \"got $line\"\n[ -t 0 ] && echo \"in a terminal\"\necho \"size $(stty size)\"\n");
     let start = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_agya"))
             .args(args)
@@ -653,10 +653,14 @@ fn web_page_shows_and_types_into_a_live_session() {
     let mut reader = BufReader::new(watch);
     let mut seen = String::new();
     assert!(screen_until(&mut reader, &mut seen, "hello from agy"), "{seen}");
+    // The page sizes the session to its own screen.
+    let sized = http(port, &format!("POST /api/resize?id={id}&cols=90&rows=20 HTTP/1.1\r\n{cookie}\r\nX-Agya: 1"), b"");
+    assert!(sized.starts_with("HTTP/1.1 200"), "{sized}");
     let typed = http(port, &format!("POST /api/input?id={id} HTTP/1.1\r\n{cookie}\r\nX-Agya: 1"), b"web words\r");
     assert!(typed.starts_with("HTTP/1.1 200"), "{typed}");
     assert!(screen_until(&mut reader, &mut seen, "got web words"), "{seen}");
     assert!(screen_until(&mut reader, &mut seen, "in a terminal"), "AGY must get a real terminal: {seen}");
+    assert!(screen_until(&mut reader, &mut seen, "size 20 90"), "the page's size must reach AGY: {seen}");
     assert!(screen_until(&mut reader, &mut seen, "[ended]"), "{seen}");
 
     let mut shown = String::new();

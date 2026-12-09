@@ -272,6 +272,16 @@ fn handle(mut stream: TcpStream, token: &str, folder: &Path) {
                 Err(error) => reply_json(&mut stream, "404 Not Found", &json!({ "error": error })),
             }
         }
+        ("POST", "/api/resize") => {
+            let id = request.query("id").unwrap_or_default();
+            let number = |key| request.query(key).and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+            let size = [number("cols").to_be_bytes(), number("rows").to_be_bytes()].concat();
+            let sent = host::connect(id, b'T').and_then(|mut s| s.write_all(&host::frame(b'Z', &size)).map_err(|e| e.to_string()));
+            match sent {
+                Ok(()) => reply_json(&mut stream, "200 OK", &json!({ "ok": true })),
+                Err(error) => reply_json(&mut stream, "404 Not Found", &json!({ "error": error })),
+            }
+        }
         ("POST", "/api/open") => {
             let asked: Value = serde_json::from_slice(&request.body).unwrap_or_default();
             let account = asked["account"].as_str().unwrap_or_default();
@@ -291,31 +301,57 @@ fn handle(mut stream: TcpStream, token: &str, folder: &Path) {
     }
 }
 
-pub fn serve(address: IpAddr, port: u16, folder: PathBuf, new_token: bool) -> Res<i32> {
+/// Tailscale gives each device an address in 100.64.0.0/10, reachable only inside your tailnet.
+fn tailnet(address: &IpAddr) -> bool {
+    matches!(address, IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+}
+
+pub fn serve(addresses: &[IpAddr], port: u16, folder: PathBuf, new_token: bool) -> Res<i32> {
     let token = Arc::new(token(new_token)?);
-    let listener = TcpListener::bind(SocketAddr::new(address, port)).map_err(|e| format!("could not listen on {address}:{port}: {e}"))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let shown = if address.is_unspecified() || address.is_loopback() { "127.0.0.1".to_string() } else { address.to_string() };
-    let shown = if shown.contains(':') { format!("[{shown}]") } else { shown };
-    println!("agya web is running. Open this link (it holds your secret token, so keep it private):\n");
-    println!("  http://{shown}:{port}/?t={token}\n");
-    if !address.is_loopback() {
-        println!("Warning: other computers on {address} can reach this page. The token still protects it,");
-        println!("but plain http is not encrypted; prefer 'tailscale serve' for phone access.\n");
+    let mut listeners = Vec::new();
+    let mut port = port;
+    for address in addresses {
+        let listener = TcpListener::bind(SocketAddr::new(*address, port)).map_err(|e| format!("could not listen on {address}:{port}: {e}"))?;
+        port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        listeners.push((listener, *address));
+    }
+    println!("agya web is running. Open a link (it holds your secret token, so keep it private):\n");
+    for address in addresses {
+        let shown = if address.is_unspecified() || address.is_loopback() { "127.0.0.1".to_string() } else { address.to_string() };
+        let shown = if shown.contains(':') { format!("[{shown}]") } else { shown };
+        println!("  http://{shown}:{port}/?t={token}");
+    }
+    println!();
+    for address in addresses.iter().filter(|a| !a.is_loopback()) {
+        if tailnet(address) {
+            println!("{address} is a Tailscale address: only devices in your tailnet can reach it.");
+        } else {
+            println!("Warning: other computers can reach {address}. The token still protects the page,");
+            println!("but plain http is not encrypted; prefer a Tailscale address.");
+        }
     }
     println!("Shows sessions started with agya (keys h or s, or agya session). Stop with Ctrl+C.");
     let open = Arc::new(AtomicUsize::new(0));
     let folder = Arc::new(folder);
-    for stream in listener.incoming().flatten() {
-        if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
-            continue;
-        }
-        open.fetch_add(1, Ordering::SeqCst);
+    let mut threads = Vec::new();
+    for (listener, _) in listeners {
         let (token, open, folder) = (token.clone(), open.clone(), folder.clone());
-        thread::spawn(move || {
-            handle(stream, &token, &folder);
-            open.fetch_sub(1, Ordering::SeqCst);
-        });
+        threads.push(thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    continue;
+                }
+                open.fetch_add(1, Ordering::SeqCst);
+                let (token, open, folder) = (token.clone(), open.clone(), folder.clone());
+                thread::spawn(move || {
+                    handle(stream, &token, &folder);
+                    open.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        }));
+    }
+    for thread in threads {
+        let _ = thread.join();
     }
     Ok(0)
 }
